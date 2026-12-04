@@ -541,8 +541,8 @@ resource "google_cloud_run_v2_service" "gateway" {
       }
 
       env {
-        name  = "TOKENS_PER_CREDIT"
-        value = var.tokens_per_credit
+        name  = "CREDIT_MICRO_USD"
+        value = var.credit_micro_usd
       }
 
       env {

@@ -8,7 +8,13 @@ from typing import Any
 
 import litellm
 
-from .catalog import litellm_model
+from .catalog import (
+    PLATFORM_KEY_ENV,
+    ROUTE_ENV,
+    ModelNotSelectable,
+    litellm_model,
+    platform_model,
+)
 from .contracts import ChatMessage, ChatRequest, ToolChoice, ToolSchema, Usage
 
 logger = logging.getLogger(__name__)
@@ -45,46 +51,22 @@ def classify_error(error: Exception) -> AdapterError:
     return AdapterError(502, "provider_error", True)
 
 
-ROUTE_ENV = {
-    "prose_draft_v1": "ROUTE_PROSE_DRAFT_MODEL",
-    "prose_rewrite_v1": "ROUTE_PROSE_REWRITE_MODEL",
-    "next_line_v1": "ROUTE_NEXT_LINE_MODEL",
-    "voice_analysis_v1": "ROUTE_VOICE_ANALYSIS_MODEL",
-}
-
-
-def _platform_identity(route_alias: str = "") -> tuple[str, str, str, str]:
+def _platform_identity(route_alias: str = "", requested: str = "") -> tuple[str, str, str, str]:
     if route_alias and route_alias not in ROUTE_ENV:
         raise AdapterError(400, "invalid_route_alias", False)
-    task_model = os.getenv(ROUTE_ENV[route_alias], "").strip() if route_alias else ""
-    if task_model and "/" not in task_model:
-        raise AdapterError(503, "provider_unavailable", True)
-    configured = task_model or os.getenv("PLATFORM_MODEL", "").strip()
-    if configured and "/" in configured:
-        provider, model = configured.split("/", 1)
-    else:
-        provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
-        if provider == "claude":
-            provider = "anthropic"
-        model_env = {
-            "gemini": "GEMINI_MODEL",
-            "anthropic": "ANTHROPIC_MODEL",
-            "openai": "OPENAI_MODEL",
-        }.get(provider, "")
-        model = os.getenv(model_env, "").strip() if model_env else ""
     try:
-        canonical, selected, routed = litellm_model(provider, model or None)
+        provider, model = platform_model(requested, route_alias)
+    except ModelNotSelectable:
+        raise AdapterError(400, "model_not_available", False) from None
     except ValueError:
         raise AdapterError(503, "provider_unavailable", True) from None
-    api_key = os.getenv(
-        {
-            "gemini": "GEMINI_API_KEY",
-            "anthropic": "ANTHROPIC_API_KEY",
-            "openai": "OPENAI_API_KEY",
-        }[canonical],
-        "",
-    ).strip()
+    canonical, selected, routed = litellm_model(provider, model)
+    api_key = os.getenv(PLATFORM_KEY_ENV[canonical], "").strip()
     if not api_key:
+        # A writer's choice the platform can't serve is their error to see;
+        # a misconfigured default is ours.
+        if requested:
+            raise AdapterError(400, "model_not_available", False)
         raise AdapterError(503, "provider_unavailable", True)
     return canonical, selected, routed, api_key
 
@@ -100,7 +82,7 @@ def request_identity(request: ChatRequest) -> tuple[str, str, str, str]:
         except ValueError:
             raise AdapterError(400, "invalid_request", False) from None
         return canonical, selected, routed, request.byok_api_key
-    return _platform_identity(request.route_alias)
+    return _platform_identity(request.route_alias, request.model)
 
 
 def _message(message: ChatMessage) -> dict[str, Any]:

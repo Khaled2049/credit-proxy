@@ -25,11 +25,11 @@ func newTestServer(usageURL string) *server {
 	}
 }
 
-// TestHandleGenerateConvertsTokensToCredits verifies the full reserve→commit
+// TestHandleGenerateBillsTokensAtModelPrice verifies the full reserve→commit
 // flow: the reservation holds the TRUE token ceiling (prompt + maxOutputTokens)
 // converted to credits, and commit reconciles to the provider's REAL usage,
-// also converted — both via TOKENS_PER_CREDIT.
-func TestHandleGenerateConvertsTokensToCredits(t *testing.T) {
+// also converted — both at the default model's price (100 tokens/credit here).
+func TestHandleGenerateBillsTokensAtModelPrice(t *testing.T) {
 	var reservedCredits, committedCredits int64
 	var events []contracts.LedgerEventRequest
 	stub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +72,8 @@ func TestHandleGenerateConvertsTokensToCredits(t *testing.T) {
 		verifier:        authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 		maxOutputTokens: 8192,
 		maxPromptChars:  64000,
-		tokensPerCredit: 100,
+		picoPerCredit:   testPicoPerCredit,
+		pricing:         testPricing(),
 		rateLimiter:     newUserRateLimiter(10),
 
 		platformInferenceEnabled: true,
@@ -325,7 +326,8 @@ func TestHandleGenerateReservesEveryByteOfUnspacedPrompt(t *testing.T) {
 		verifier:        authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 		maxOutputTokens: 8192,
 		maxPromptChars:  64000,
-		tokensPerCredit: 100,
+		picoPerCredit:   testPicoPerCredit,
+		pricing:         testPricing(),
 		rateLimiter:     newUserRateLimiter(10),
 
 		platformInferenceEnabled: true,
@@ -368,7 +370,8 @@ func TestHandleGenerateKillSwitchBlocksPlatformOnly(t *testing.T) {
 		verifier:        authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 		maxOutputTokens: 8192,
 		maxPromptChars:  64000,
-		tokensPerCredit: 100,
+		picoPerCredit:   testPicoPerCredit,
+		pricing:         testPricing(),
 		rateLimiter:     newUserRateLimiter(10),
 	}
 

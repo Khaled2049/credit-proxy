@@ -24,7 +24,7 @@ The main endpoint. Two paths:
 
 **Platform-credits path (default):**
 1. Validate prompt (`MAX_PROMPT_CHARS`) and `max_output_tokens` (`MAX_OUTPUT_TOKENS`).
-2. Estimate credits: `(prompt tokens + max_output_tokens) / TOKENS_PER_CREDIT`.
+2. Resolve the model (`route_alias`, else the platform default) and its price from llmproxy's catalog, then estimate credits: `(prompt tokens × input price + max_output_tokens × output price) / CREDIT_MICRO_USD`. An unpriced model is refused with 503 `pricing_unavailable`.
 3. Reserve credits in **usage** (checks the platform daily cap first, then the user balance).
 4. Call **llmproxy** with the `X-Internal-Token` shared secret.
 5. On success, commit the reservation with the provider's *actual* token usage (over/under-spend is reconciled). On LLM failure, release the reservation.

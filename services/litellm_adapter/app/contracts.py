@@ -69,6 +69,8 @@ class ChatRequest(BaseModel):
     byok_api_key: str = ""
     byok_model: str = ""
     route_alias: str = ""
+    # A writer-selected platform model, "provider/model". BYOK takes precedence.
+    model: str = ""
 
 
 class ValidateRequest(BaseModel):

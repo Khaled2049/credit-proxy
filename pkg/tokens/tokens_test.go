@@ -55,31 +55,6 @@ func TestCeilingBoundsWordHeuristic(t *testing.T) {
 	}
 }
 
-func TestToCredits(t *testing.T) {
-	tests := []struct {
-		name            string
-		tokenCount      int64
-		tokensPerCredit int64
-		want            int64
-	}{
-		{"zero tokens is zero credits", 0, 100, 0},
-		{"negative tokens is zero credits", -50, 100, 0},
-		{"exact multiple", 1000, 100, 10},
-		{"rounds up (ceil)", 1001, 100, 11},
-		{"tiny usage floored at 1 credit", 1, 100, 1},
-		{"just under one credit floored at 1", 99, 100, 1},
-		{"ratio of 1 is passthrough", 4500, 1, 4500},
-		{"invalid ratio treated as 1", 4500, 0, 4500},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := ToCredits(tt.tokenCount, tt.tokensPerCredit); got != tt.want {
-				t.Errorf("ToCredits(%d, %d) = %d, want %d", tt.tokenCount, tt.tokensPerCredit, got, tt.want)
-			}
-		})
-	}
-}
-
 // buildWords returns a string of n space-separated "word" tokens.
 func buildWords(n int) string {
 	words := make([]string, n)

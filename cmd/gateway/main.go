@@ -16,6 +16,7 @@ import (
 	"github.com/kh1011/creditproxy/pkg/contracts"
 	"github.com/kh1011/creditproxy/pkg/httpx"
 	"github.com/kh1011/creditproxy/pkg/ids"
+	"github.com/kh1011/creditproxy/pkg/pricing"
 	"github.com/kh1011/creditproxy/pkg/tokens"
 	"github.com/kh1011/creditproxy/pkg/version"
 	"golang.org/x/time/rate"
@@ -30,9 +31,11 @@ type server struct {
 	maxOutputTokens int64
 	maxPromptChars  int
 	maxChatInput    int
-	tokensPerCredit int64
-	rateLimiter     *userRateLimiter
-	internalToken   string
+	// picoPerCredit is one credit's value in picodollars (CREDIT_MICRO_USD).
+	picoPerCredit int64
+	pricing       pricingSource
+	rateLimiter   *userRateLimiter
+	internalToken string
 
 	streamClient             *http.Client
 	chatRateLimiter          *userRateLimiter
@@ -67,7 +70,7 @@ func main() {
 		maxOutputTokens: getenvInt64("MAX_OUTPUT_TOKENS", 8192),
 		maxPromptChars:  int(getenvInt64("MAX_PROMPT_CHARS", 64000)),
 		maxChatInput:    int(getenvInt64("MAX_CHAT_INPUT_BYTES", 262144)),
-		tokensPerCredit: getenvInt64("TOKENS_PER_CREDIT", 100),
+		picoPerCredit:   getenvInt64("CREDIT_MICRO_USD", 100) * pricing.PicoPerMicroUSD,
 		rateLimiter:     newUserRateLimiter(int(getenvInt64("MAX_REQUESTS_PER_MINUTE_PER_USER", 10))),
 		internalToken:   strings.TrimSpace(os.Getenv("INTERNAL_SERVICE_TOKEN")),
 
@@ -78,6 +81,13 @@ func main() {
 		chatRateLimiter:          newUserRateLimiter(int(getenvInt64("MAX_CHAT_REQUESTS_PER_MINUTE_PER_USER", 60))),
 		platformInferenceEnabled: getenvBool("PLATFORM_INFERENCE_ENABLED", true),
 		localUnmetered:           getenvBool("LOCAL_UNMETERED", false),
+	}
+
+	s.pricing = &catalogCache{
+		client:  s.client,
+		url:     s.llmURL + "/v1/providers",
+		headers: s.llmHeaders(),
+		ttl:     time.Minute,
 	}
 
 	mux := http.NewServeMux()
@@ -202,10 +212,22 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	promptToks, estimatedTokens := tokens.Ceiling(len(req.Prompt), req.MaxOutputTokens)
-	estimatedCredits := tokens.ToCredits(estimatedTokens, s.tokensPerCredit)
+	var (
+		estimatedCredits int64
+		pricedModel      string
+		price            pricing.Price
+	)
 	reservationID := ""
 
 	if !isBYOK {
+		var status int
+		var code string
+		pricedModel, price, status, code = s.resolvePrice(r.Context(), "", req.RouteAlias)
+		if status != 0 {
+			http.Error(w, code+" (ref "+reqID+")", status)
+			return
+		}
+		estimatedCredits = s.estimateCredits(promptToks, req.MaxOutputTokens, price)
 		reservationID = ids.New("res")
 		reserveReq := contracts.ReservationRequest{
 			ReservationID:    reservationID,
@@ -225,7 +247,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			ReservationID:  reservationID,
 			EventType:      "credits_reserved",
 			Credits:        estimatedCredits,
-			Payload:        map[string]any{"prompt_tokens": promptToks, "estimated_total_tokens": estimatedTokens, "feature": feature, "route_alias": req.RouteAlias},
+			Payload:        map[string]any{"prompt_tokens": promptToks, "estimated_total_tokens": estimatedTokens, "feature": feature, "route_alias": req.RouteAlias, "priced_model": pricedModel},
 		})
 	}
 
@@ -265,10 +287,10 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Reconcile to the provider's real usage (llmproxy reports actual tokens when
-	// the provider returns them; otherwise a heuristic estimate).
-	actualTokens := genResp.Usage.TotalTokens
-	actualCredits := tokens.ToCredits(actualTokens, s.tokensPerCredit)
+	// the provider returns them; otherwise a heuristic estimate). BYOK costs none.
+	var actualCredits int64
 	if !isBYOK {
+		actualCredits = s.creditsFor(genResp.Usage, price)
 		if err := s.commitReservation(r.Context(), billingUserID, reservationID, actualCredits); err != nil {
 			_ = s.emitLedgerEvent(r.Context(), contracts.LedgerEventRequest{
 				IdempotencyKey: req.IdempotencyKey + ":commit_failed",
@@ -298,6 +320,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			"estimated_credits": estimatedCredits,
 			"actual_tokens":     genResp.Usage,
 			"model":             genResp.Model,
+			"priced_model":      pricedModel,
 			"byok":              isBYOK,
 			"feature":           feature,
 			"route_alias":       req.RouteAlias,

@@ -110,8 +110,8 @@ request cap bounds how many calls are made, this bounds how large they are,
 which matters once one assistant run makes several tool-calling round trips. It
 charges the estimate at reservation and reconciles on commit/release, so
 `commitScript` and `releaseScript` both return the reserved amount as a third
-element. Keep `PLATFORM_DAILY_CREDIT_LIMIT` above the worst case the request cap
-already permits or it quietly becomes the real limit on `/v1/generate` too.
+element. Credits are money, so `PLATFORM_DAILY_CREDIT_LIMIT` is a daily spend ceiling;
+with expensive models selectable it can bind before the request cap does.
 
 **Ledger service (Postgres):** Append-only `ledger_events` table. Idempotency enforced via `ON CONFLICT (idempotency_key) DO UPDATE` (upsert is a no-op). The schema and its grants live in `cmd/ledger/db.go` and are idempotent. Locally they apply at startup; in production the deploy runs `ledger migrate` as the Neon owner, and the service runs as `creditproxy_ledger`, which may only insert and read (see `docs/ledger-database.md`). A new query that needs another privilege needs a grant there. Indexed by `(user_id, created_at)` and `created_at` for usage reporting.
 
@@ -132,6 +132,31 @@ Server-wide provider is selected via `LLM_PROVIDER`/`PLATFORM_MODEL`; per-reques
 BYOK overrides it. Requires `INTERNAL_SERVICE_TOKEN` when configured. Catalog and
 credential checks use `/v1/providers` and `/v1/providers/validate`.
 
+**Model selection and pricing:** `ChatRequest.model` (`provider/model`) lets a
+writer pick a platform model. Precedence is BYOK > `model` > `route_alias` >
+`PLATFORM_MODEL`. Credits are money: usage is billed at the model's published
+per-token price divided by `CREDIT_MICRO_USD` (`pkg/pricing`, integer
+picodollars), so a pricier model costs more credits.
+
+- **Prices are not hand-edited.** `make refresh-prices` regenerates
+  `services/litellm_adapter/app/prices.generated.json` from LiteLLM's public
+  price map; prices change only through a reviewed commit of that file. The
+  adapter never fetches prices at runtime, and LiteLLM's bundled copy is not
+  used (it lags new models).
+- **`/v1/providers` is the billing source.** Each model carries `platform`
+  (offered to platform users, set in `catalog.json`), `available` (offered,
+  priced, and its provider's platform key is set; every priced platform model
+  under `LLM_PROVIDER=mock`), `pricing`, `context_window` and
+  `max_output_tokens`; `platform` at the top level names the default and routed
+  models. The gateway caches it for a minute (`cmd/gateway/pricing.go`), keeps
+  the last good copy if a refresh fails, and with no copy refuses metered work
+  with 503 `pricing_unavailable` rather than guess a price.
+- A requested model that is unknown, not offered, unpriced or unkeyed is
+  refused with 400 `model_not_available` **before** any reservation. BYOK never
+  needs a price and ignores `model`.
+- The mock echoes a requested model in its frames, so model switching is
+  testable end to end without keys.
+
 **Token ceiling (`pkg/tokens`):** Reservations hold `tokens.Ceiling` — the UTF-8 byte length of everything the provider will see, plus a fixed 32-token overhead, plus `max_output_tokens`. A token never covers less than one byte, so this is an upper bound for any input, including long strings without spaces or digit runs that a word count would undercount. For `/v1/chat` the input is the serialized `messages`, `tools` and `tool_choice`, so tool schemas and tool-call arguments are reserved for too, and the same bytes are checked against `MAX_CHAT_INPUT_BYTES`. The ceiling over-reserves ordinary prose by roughly 4×; commit refunds the difference. `tokens.Estimate` (~1.3 tokens/word) survives only as llmproxy's fallback when a provider reports no usage.
 
 **`pkg/` layout:**
@@ -139,7 +164,8 @@ credential checks use `/v1/providers` and `/v1/providers/validate`.
 - `contracts/` — all shared request/response structs
 - `httpx/` — thin helpers: `ReadJSON`, `WriteJSON`, `PostJSON`, `NewHTTPClient`, plus `PostSSE` and `NewStreamingHTTPClient` for the chat hop. The streaming client sets no overall `Timeout` (that covers the whole body and would kill a long stream); it bounds response *headers* instead.
 - `ids/` — prefixed ID generator (e.g. `ids.New("res")` → `res_<uuid>`)
-- `tokens/` — token estimation heuristics
+- `tokens/` — token estimation heuristics and the reservation ceiling
+- `pricing/` — catalog parsing, model resolution, and tokens → credits at a model's price
 
 ## Environment Variables
 
@@ -154,9 +180,10 @@ credential checks use `/v1/providers` and `/v1/providers/validate`.
 | `MIGRATE_ON_START` | `true` | `false` in production: skip schema setup and refuse an over-privileged login instead |
 | `LLM_PROVIDER` | `mock` | Provider: `gemini`, `openai`, `anthropic`, `mock`. |
 | `PLATFORM_MODEL` | `""` | Optional `provider/model` platform default. |
-| `INITIAL_CREDITS` | `10000` | Free tokens granted to new users on their first reservation (atomic `SetNX`) |
+| `INITIAL_CREDITS` | `10000` | Free credits granted to new users on their first reservation (atomic `SetNX`); $1 of usage at the default `CREDIT_MICRO_USD` |
+| `CREDIT_MICRO_USD` | `100` | One credit's value in micro-dollars ($0.0001). Usage is billed at the model's published price divided by this |
 | `PLATFORM_DAILY_REQUEST_LIMIT` | `1400` | Hard ceiling on non-BYOK platform requests per UTC day. Keeps total usage under the LLM provider's free-tier RPD. BYOK requests are never counted. |
-| `PLATFORM_DAILY_CREDIT_LIMIT` | `150000` | Hard ceiling on non-BYOK credits held per UTC day. Sized above what the request cap already allows so it is a backstop, not the binding limit. |
+| `PLATFORM_DAILY_CREDIT_LIMIT` | `150000` | Hard ceiling on non-BYOK credits held per UTC day. Since credits are money this is a daily spend ceiling ($15 at the default `CREDIT_MICRO_USD`). |
 | `PLATFORM_INFERENCE_ENABLED` | `true` | Kill switch. `false` refuses platform-funded inference at the gateway; BYOK and `force_mock` keep working. |
 | `MAX_CHAT_REQUESTS_PER_MINUTE_PER_USER` | `60` | Per-user rate bucket for `/v1/chat`, separate from generate's. |
 | `LOCAL_UNMETERED` | `false` | Must remain false with the hosted LiteLLM adapter; startup fails closed if enabled. |

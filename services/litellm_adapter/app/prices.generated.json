@@ -1,0 +1,66 @@
+{
+  "source": "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
+  "fetched_on": "2026-12-04",
+  "models": {
+    "anthropic/claude-haiku-4-5-20251001": {
+      "input_cost_per_token": 1e-06,
+      "output_cost_per_token": 5e-06,
+      "max_input_tokens": 200000,
+      "max_output_tokens": 64000
+    },
+    "anthropic/claude-opus-4-7": {
+      "input_cost_per_token": 5e-06,
+      "output_cost_per_token": 2.5e-05,
+      "max_input_tokens": 1000000,
+      "max_output_tokens": 128000
+    },
+    "anthropic/claude-sonnet-4-6": {
+      "input_cost_per_token": 3e-06,
+      "output_cost_per_token": 1.5e-05,
+      "max_input_tokens": 1000000,
+      "max_output_tokens": 128000
+    },
+    "gemini/gemini-2.5-flash": {
+      "input_cost_per_token": 3e-07,
+      "output_cost_per_token": 2.5e-06,
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 65536
+    },
+    "gemini/gemini-2.5-flash-lite": {
+      "input_cost_per_token": 1e-07,
+      "output_cost_per_token": 4e-07,
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 65536
+    },
+    "gemini/gemini-2.5-pro": {
+      "input_cost_per_token": 1.25e-06,
+      "output_cost_per_token": 1e-05,
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 65536
+    },
+    "gemini/gemini-3.5-flash-lite": {
+      "input_cost_per_token": 3e-07,
+      "output_cost_per_token": 2.5e-06,
+      "max_input_tokens": 1048576,
+      "max_output_tokens": 65536
+    },
+    "openai/gpt-4o": {
+      "input_cost_per_token": 2.5e-06,
+      "output_cost_per_token": 1e-05,
+      "max_input_tokens": 128000,
+      "max_output_tokens": 16384
+    },
+    "openai/gpt-4o-mini": {
+      "input_cost_per_token": 1.5e-07,
+      "output_cost_per_token": 6e-07,
+      "max_input_tokens": 128000,
+      "max_output_tokens": 16384
+    },
+    "openai/o3-mini": {
+      "input_cost_per_token": 1.1e-06,
+      "output_cost_per_token": 4.4e-06,
+      "max_input_tokens": 200000,
+      "max_output_tokens": 100000
+    }
+  }
+}

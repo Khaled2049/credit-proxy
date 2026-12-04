@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 
-from .catalog import catalog, litellm_model
+from .catalog import litellm_model, public_catalog
 from .contracts import ChatRequest, GenerateRequest, ValidateRequest
 from .mock import mock_events
 from .provider import (
@@ -78,7 +78,7 @@ async def health() -> dict[str, str]:
 
 @app.get("/v1/providers", dependencies=[Depends(require_internal_token)])
 async def providers() -> dict[str, Any]:
-    return catalog()
+    return public_catalog()
 
 
 @app.post("/v1/providers/validate", dependencies=[Depends(require_internal_token)])
@@ -161,6 +161,7 @@ async def chat(request: ChatRequest):
             "provider_timeout": 504,
             "provider_not_found": 404,
             "invalid_request": 400,
+            "model_not_available": 400,
             "provider_unavailable": 503,
         }.get(code, 502)
         raise HTTPException(status_code=status, detail=code)
