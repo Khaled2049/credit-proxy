@@ -267,3 +267,39 @@ def test_refresh_script_keeps_only_catalog_models_and_reports_missing():
     models, missing = refresh_prices.build(source, catalog)
     assert list(models) == ["gemini/gemini-2.5-pro", "openai/gpt-4o"]
     assert missing == ["gemini/gemini-x"]
+
+
+def test_thought_signature_moves_out_of_the_tool_call_id():
+    from app.provider import _provider_meta, _split_tool_call_id
+
+    packed = "call_123__thought__" + "A" * 600 + "="
+    call_id, signature = _split_tool_call_id(packed)
+    assert call_id == "call_123"
+    assert signature == "A" * 600 + "="
+    assert _provider_meta({}, signature) == {"thought_signature": signature}
+    assert _split_tool_call_id("call_9") == ("call_9", None)
+    assert _provider_meta({"thoughtSignature": "s"}) == {"thought_signature": "s"}
+    assert _provider_meta({}) is None
+
+
+def test_the_signature_goes_back_where_litellm_reads_it():
+    from app.contracts import ChatMessage
+    from app.provider import _message
+
+    message = ChatMessage.model_validate(
+        {
+            "role": "assistant",
+            "parts": [
+                {
+                    "type": "tool_call",
+                    "tool_call_id": "call_123",
+                    "name": "get_story_overview",
+                    "arguments": {},
+                    "provider_meta": {"thought_signature": "sig"},
+                }
+            ],
+        }
+    )
+    call = _message(message)["tool_calls"][0]
+    assert call["id"] == "call_123"
+    assert call["provider_specific_fields"] == {"thought_signature": "sig"}

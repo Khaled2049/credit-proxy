@@ -162,13 +162,30 @@ def _usage(raw: Any) -> Usage:
     )
 
 
-def _provider_meta(call: dict[str, Any]) -> Any:
-    if call.get("provider_specific_fields") is not None:
-        return call["provider_specific_fields"]
-    if call.get("provider_meta") is not None:
-        return call["provider_meta"]
-    signature = call.get("thoughtSignature") or call.get("thought_signature")
-    return {"thoughtSignature": signature} if signature else None
+# LiteLLM's marker for a Gemini thought signature packed into a tool call id.
+THOUGHT_SIGNATURE_SEPARATOR = "__thought__"
+
+
+def _split_tool_call_id(raw_id: str) -> tuple[str, str | None]:
+    """The plain id and any thought signature LiteLLM appended to it.
+
+    The packed id runs to hundreds of characters, past what callers accept as
+    an id; the signature travels in provider_meta instead, under the key
+    LiteLLM reads back from provider_specific_fields."""
+    call_id, separator, signature = raw_id.partition(THOUGHT_SIGNATURE_SEPARATOR)
+    return call_id, (signature or None) if separator else None
+
+
+def _provider_meta(call: dict[str, Any], signature: str | None = None) -> Any:
+    meta = call.get("provider_specific_fields")
+    if meta is None:
+        meta = call.get("provider_meta")
+    if meta is None:
+        found = call.get("thought_signature") or call.get("thoughtSignature")
+        meta = {"thought_signature": found} if found else None
+    if signature and not (isinstance(meta, dict) and meta.get("thought_signature")):
+        meta = {**(meta if isinstance(meta, dict) else {}), "thought_signature": signature}
+    return meta
 
 
 async def completion(request: ChatRequest, *, stream: bool) -> Any:
@@ -238,18 +255,19 @@ async def stream_events(
             for raw_call in delta.get("tool_calls") or []:
                 call = _as_dict(raw_call)
                 function = _as_dict(call.get("function"))
+                call_id, signature = _split_tool_call_id(str(call.get("id") or ""))
                 event: dict[str, Any] = {
                     "type": "tool_call_delta",
                     "provider": canonical,
                     "model": selected,
                     "tool_call": {
                         "index": int(call.get("index") or 0),
-                        "tool_call_id": call.get("id") or "",
+                        "tool_call_id": call_id,
                         "name": function.get("name") or "",
                         "arguments_delta": function.get("arguments") or "",
                     },
                 }
-                meta = _provider_meta(call)
+                meta = _provider_meta(call, signature)
                 if meta is not None:
                     event["tool_call"]["provider_meta"] = meta
                 yield event
