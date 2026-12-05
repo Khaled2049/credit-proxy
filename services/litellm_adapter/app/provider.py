@@ -14,6 +14,7 @@ from .catalog import (
     ModelNotSelectable,
     litellm_model,
     platform_model,
+    priced_platform_model,
 )
 from .contracts import ChatMessage, ChatRequest, ToolChoice, ToolSchema, Usage
 
@@ -51,13 +52,22 @@ def classify_error(error: Exception) -> AdapterError:
     return AdapterError(502, "provider_error", True)
 
 
-def _platform_identity(route_alias: str = "", requested: str = "") -> tuple[str, str, str, str]:
+def _platform_identity(
+    route_alias: str = "", requested: str = "", priced: str = ""
+) -> tuple[str, str, str, str]:
     if route_alias and route_alias not in ROUTE_ENV:
         raise AdapterError(400, "invalid_route_alias", False)
     try:
-        provider, model = platform_model(requested, route_alias)
+        # The gateway's priced model wins: it reserved credits at that model's
+        # price, so resolving the route or default again could run another.
+        if priced:
+            provider, model = priced_platform_model(priced)
+        else:
+            provider, model = platform_model(requested, route_alias)
     except ModelNotSelectable:
-        raise AdapterError(400, "model_not_available", False) from None
+        if requested:
+            raise AdapterError(400, "model_not_available", False) from None
+        raise AdapterError(503, "provider_unavailable", True) from None
     except ValueError:
         raise AdapterError(503, "provider_unavailable", True) from None
     canonical, selected, routed = litellm_model(provider, model)
@@ -82,7 +92,7 @@ def request_identity(request: ChatRequest) -> tuple[str, str, str, str]:
         except ValueError:
             raise AdapterError(400, "invalid_request", False) from None
         return canonical, selected, routed, request.byok_api_key
-    return _platform_identity(request.route_alias, request.model)
+    return _platform_identity(request.route_alias, request.model, request.priced_model)
 
 
 def _message(message: ChatMessage) -> dict[str, Any]:

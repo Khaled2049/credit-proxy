@@ -179,6 +179,46 @@ def test_requested_model_refused_when_unknown_malformed_or_unkeyed(monkeypatch, 
     assert raised.value.code == "model_not_available"
 
 
+def test_priced_model_runs_even_when_the_route_has_moved(monkeypatch):
+    # The gateway priced its hold from a cached catalog naming 2.5-flash-lite;
+    # this adapter's route now says 2.5-pro. The run must match the hold.
+    _clear_platform_env(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("PLATFORM_MODEL", "gemini/gemini-3.5-flash-lite")
+    monkeypatch.setenv("ROUTE_NEXT_LINE_MODEL", "gemini/gemini-2.5-pro")
+    monkeypatch.setenv("GEMINI_API_KEY", "platform-key")
+    request = ChatRequest.model_validate(
+        request_payload(route_alias="next_line_v1", priced_model="gemini/gemini-2.5-flash-lite")
+    )
+    assert request_identity(request)[:2] == ("gemini", "gemini-2.5-flash-lite")
+    default = ChatRequest.model_validate(request_payload(priced_model="gemini/gemini-2.5-flash-lite"))
+    assert request_identity(default)[:2] == ("gemini", "gemini-2.5-flash-lite")
+
+
+def test_priced_model_need_not_be_offered_to_writers(monkeypatch):
+    _clear_platform_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "platform-key")
+    entry = catalog_module.model_entry("gemini", "gemini-2.5-pro")
+    monkeypatch.setitem(entry, "platform", False)
+    request = ChatRequest.model_validate(request_payload(priced_model="gemini/gemini-2.5-pro"))
+    assert request_identity(request)[:2] == ("gemini", "gemini-2.5-pro")
+
+
+@pytest.mark.parametrize(
+    "priced", ["openai/made-up-model", "gemini-2.5-pro", "anthropic/claude-sonnet-4-6"]
+)
+def test_priced_model_this_adapter_cannot_run_is_refused_not_swapped(monkeypatch, priced):
+    _clear_platform_env(monkeypatch)
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "platform-key")
+    request = ChatRequest.model_validate(
+        request_payload(route_alias="next_line_v1", priced_model=priced)
+    )
+    with pytest.raises(AdapterError) as raised:
+        request_identity(request)
+    assert (raised.value.status_code, raised.value.code) == (503, "provider_unavailable")
+
+
 def test_requested_model_refused_when_not_offered_to_platform(monkeypatch):
     _clear_platform_env(monkeypatch)
     monkeypatch.setenv("GEMINI_API_KEY", "platform-key")

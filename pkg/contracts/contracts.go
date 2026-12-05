@@ -48,6 +48,9 @@ type GenerateRequest struct {
 	// only. The gateway maps anything it does not recognise to "other".
 	Feature    string `json:"feature,omitempty"`
 	RouteAlias string `json:"route_alias,omitempty"`
+	// PricedModel is the model the gateway priced a metered request at;
+	// llmproxy runs it as named. See ChatRequest.PricedModel.
+	PricedModel string `json:"priced_model,omitempty"`
 	// BYOK fields — when set, the request uses the caller's own API key and
 	// skips platform credit metering.
 	BYOKProvider string `json:"byok_provider,omitempty"` // "gemini" | "claude" | "openai"

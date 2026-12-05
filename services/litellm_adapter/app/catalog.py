@@ -155,6 +155,23 @@ def platform_model(requested: str = "", route_alias: str = "") -> tuple[str, str
     return default_platform_model()
 
 
+def priced_platform_model(model_id: str) -> tuple[str, str]:
+    """The model the gateway priced its credit hold at, run as named.
+
+    It is not resolved again here: the route or default may have changed since
+    the gateway read the catalog, and the run must be the model it billed for.
+    It must still be a curated, priced model. Being offered to writers is not
+    required, since a route or the default need not be.
+    """
+    try:
+        provider, model = resolve_model(*_split(model_id))
+    except ValueError:
+        raise ModelNotSelectable(model_id) from None
+    if pricing(provider, model) is None:
+        raise ModelNotSelectable(model_id)
+    return provider, model
+
+
 def _model_id(resolved: tuple[str, str] | None) -> str | None:
     return f"{resolved[0]}/{resolved[1]}" if resolved else None
 

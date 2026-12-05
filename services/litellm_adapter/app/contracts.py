@@ -21,6 +21,8 @@ class GenerateRequest(BaseModel):
     byok_api_key: str = ""
     byok_model: str = ""
     route_alias: str = ""
+    # The model the gateway priced a metered request at. Run as named.
+    priced_model: str = ""
 
 
 class GenerateResponse(BaseModel):
@@ -71,6 +73,9 @@ class ChatRequest(BaseModel):
     route_alias: str = ""
     # A writer-selected platform model, "provider/model". BYOK takes precedence.
     model: str = ""
+    # The model the gateway priced a metered request at, "provider/model". It
+    # beats model and route_alias, so the run matches the credit hold.
+    priced_model: str = ""
 
 
 class ValidateRequest(BaseModel):

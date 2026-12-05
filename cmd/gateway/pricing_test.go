@@ -192,6 +192,7 @@ func TestChatFailsClosedWhenPricingUnavailable(t *testing.T) {
 
 func TestGenerateBillsRouteAliasAtRoutedModelPrice(t *testing.T) {
 	var committed atomic.Int64
+	var pinned atomic.Value
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/v1/reservations":
@@ -199,6 +200,9 @@ func TestGenerateBillsRouteAliasAtRoutedModelPrice(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			json.NewEncoder(w).Encode(contracts.ReservationResponse{ReservationID: req.ReservationID, Status: "reserved"})
 		case r.URL.Path == "/v1/generate":
+			var req contracts.GenerateRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			pinned.Store(req.PricedModel)
 			json.NewEncoder(w).Encode(contracts.GenerateResponse{
 				Output: "hi", Model: "pro",
 				Usage: contracts.GenerateUsage{PromptTokens: 200, CompletionTokens: 250, TotalTokens: 450},
@@ -223,5 +227,53 @@ func TestGenerateBillsRouteAliasAtRoutedModelPrice(t *testing.T) {
 	}
 	if committed.Load() != 12 {
 		t.Fatalf("committed = %d; want 12 at gemini/pro's price", committed.Load())
+	}
+	if pinned.Load() != "gemini/pro" {
+		t.Fatalf("llmproxy was asked for %v; want the priced gemini/pro, not the alias alone", pinned.Load())
+	}
+}
+
+// llmproxy resolves an implicit model from its own configuration, which can
+// differ from the gateway's cached catalog mid-rollout. The gateway therefore
+// names the model it priced the hold at, and nothing a caller sends replaces it.
+func TestChatPinsTheModelItPricedUpstream(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*contracts.ChatRequest)
+		want   string
+	}{
+		{"route", func(r *contracts.ChatRequest) { r.RouteAlias = "next_line_v1" }, "gemini/pro"},
+		{"default", func(r *contracts.ChatRequest) {}, "mock/mock"},
+		{"selected", func(r *contracts.ChatRequest) { r.Model = "gemini/pro" }, "gemini/pro"},
+		{"caller cannot pin", func(r *contracts.ChatRequest) {
+			r.RouteAlias = "next_line_v1"
+			r.PricedModel = "mock/mock"
+		}, "gemini/pro"},
+		{"byok is not pinned", func(r *contracts.ChatRequest) {
+			r.BYOKProvider, r.BYOKApiKey = "openai", "writer-key"
+			r.PricedModel = "gemini/pro"
+		}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var pinned atomic.Value
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/chat" {
+					var req contracts.ChatRequest
+					_ = json.NewDecoder(r.Body).Decode(&req)
+					pinned.Store(req.PricedModel)
+				}
+				http.Error(w, "stop here", http.StatusServiceUnavailable)
+			}))
+			defer upstream.Close()
+			s := newChatServer(upstream.URL)
+			s.usageURL = newChatStub(&chatStub{}).URL
+
+			body := chatBody(t, tc.mutate)
+			s.handleChat(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/v1/chat", strings.NewReader(body)))
+			if pinned.Load() != tc.want {
+				t.Fatalf("llmproxy was pinned to %q; want %q", pinned.Load(), tc.want)
+			}
+		})
 	}
 }

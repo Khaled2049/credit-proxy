@@ -116,6 +116,12 @@ type ChatRequest struct {
 	// Model is a writer-selected platform model, "provider/model". It beats
 	// RouteAlias; BYOK beats both. Billed at that model's catalog price.
 	Model string `json:"model,omitempty"`
+	// PricedModel is set by the gateway on a metered request: the model it
+	// priced the credit hold at. llmproxy runs it as named rather than
+	// resolving Model, RouteAlias or its default again, which could pick a
+	// different model if the configuration changed since the gateway read
+	// the catalog.
+	PricedModel string `json:"priced_model,omitempty"`
 
 	// BYOK: when set the caller's own key is used and no platform credit is
 	// metered. Never logged, never echoed in a response.

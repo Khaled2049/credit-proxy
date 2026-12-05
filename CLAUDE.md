@@ -138,6 +138,13 @@ writer pick a platform model. Precedence is BYOK > `model` > `route_alias` >
 per-token price divided by `CREDIT_MICRO_USD` (`pkg/pricing`, integer
 picodollars), so a pricier model costs more credits.
 
+- **The gateway decides the model on a metered request.** It resolves the
+  model from its cached catalog, prices the hold at it, and forwards it as
+  `priced_model`, which the adapter runs as named without resolving the route
+  or default again. Otherwise a route or default change inside the catalog
+  TTL would bill one model and run another. The gateway always overwrites a
+  caller's `priced_model`.
+
 - **Prices are not hand-edited.** `make refresh-prices` regenerates
   `services/litellm_adapter/app/prices.generated.json` from LiteLLM's public
   price map; prices change only through a reviewed commit of that file. The

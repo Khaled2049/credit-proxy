@@ -263,6 +263,9 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		BYOKApiKey:      req.BYOKApiKey,
 		BYOKModel:       req.BYOKModel,
 		RouteAlias:      req.RouteAlias,
+		// Run the model the hold was priced at, not a route llmproxy resolves
+		// again from its own configuration.
+		PricedModel: pricedModel,
 	}
 	var llmHeaders map[string]string
 	if s.internalToken != "" {

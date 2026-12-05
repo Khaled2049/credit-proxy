@@ -165,6 +165,10 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	upstream.UserID = billingUserID
 	upstream.ReservationID = reservationID
 	upstream.IdempotencyKey = req.IdempotencyKey
+	// Bind the run to the model the hold was priced at. Left to llmproxy, an
+	// implicit model resolves from its own current route or default, which can
+	// differ from the gateway's cached catalog during a rollout.
+	upstream.PricedModel = pricedModel
 
 	var llmHeaders map[string]string
 	if s.internalToken != "" {

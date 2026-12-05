@@ -116,6 +116,7 @@ async def generate(request: GenerateRequest) -> dict[str, Any]:
         byok_api_key=request.byok_api_key,
         byok_model=request.byok_model,
         route_alias=request.route_alias,
+        priced_model=request.priced_model,
     )
     try:
         _, selected, _, _ = request_identity(chat)
