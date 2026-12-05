@@ -85,7 +85,8 @@
           "id": "gpt-6-luna",
           "label": "GPT-6 Luna",
           "tier": "fast",
-          "capabilities": ["chat", "streaming", "tools"],
+          "capabilities": ["chat", "streaming", "tools", "reasoning"],
+          "reasoning_effort_with_tools": "none",
           "platform": true
         },
         {

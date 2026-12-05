@@ -13,6 +13,7 @@ from .catalog import (
     ROUTE_ENV,
     ModelNotSelectable,
     litellm_model,
+    model_entry,
     platform_model,
     priced_platform_model,
 )
@@ -199,22 +200,34 @@ def _provider_meta(call: dict[str, Any], signature: str | None = None) -> Any:
 
 
 async def completion(request: ChatRequest, *, stream: bool) -> Any:
-    _, _, routed_model, api_key = request_identity(request)
+    provider, model, routed_model, api_key = request_identity(request)
+    # OpenAI's newer models reject max_tokens; max_completion_tokens works on
+    # every OpenAI chat model. Other providers keep max_tokens.
+    limit_param = "max_completion_tokens" if provider == "openai" else "max_tokens"
     params: dict[str, Any] = {
         "model": routed_model,
         "api_key": api_key,
         "messages": [_message(message) for message in request.messages],
-        "max_tokens": request.max_output_tokens,
+        limit_param: request.max_output_tokens,
         "stream": stream,
         "timeout": 300,
         "num_retries": 0,
         "drop_params": True,
     }
-    if request.temperature is not None:
+    entry = model_entry(provider, model)
+    # Reasoning models accept only their default temperature.
+    reasoning = "reasoning" in entry.get("capabilities", [])
+    if request.temperature is not None and not reasoning:
         params["temperature"] = request.temperature
     if request.tools:
         params["tools"] = _tools(request.tools)
         params["tool_choice"] = _tool_choice(request.tool_choice)
+        # Some models take tools on chat completions only at a set reasoning
+        # effort. LiteLLM may not list the parameter for them yet, so allow it.
+        effort = entry.get("reasoning_effort_with_tools")
+        if effort:
+            params["reasoning_effort"] = effort
+            params["allowed_openai_params"] = ["reasoning_effort"]
     if stream:
         params["stream_options"] = {"include_usage": True}
     try:
