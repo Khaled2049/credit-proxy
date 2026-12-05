@@ -4,7 +4,7 @@ Feature: Credit Reservations
 
   Background:
     Given a unique test user
-    And I have purchased 500 credits
+    And I have 500 credits
 
   Scenario: Reserve then commit with a refund
     When I reserve 100 credits with a 60 second TTL

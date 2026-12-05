@@ -3,10 +3,12 @@
 package smoke
 
 import (
+	"context"
 	"fmt"
 	"time"
 
 	"github.com/cucumber/godog"
+	"github.com/redis/go-redis/v9"
 )
 
 // ── Shared setup steps ────────────────────────────────────────────────────────
@@ -27,11 +29,17 @@ func (c *smokeCtx) aUniqueIdempotencyKey() error {
 	return nil
 }
 
-func (c *smokeCtx) iHavePurchasedCredits(amount int) error {
-	return c.post(c.usageURL+"/v1/credits/purchase", map[string]any{
-		"user_id": c.userID,
-		"credits": amount,
-	}, nil)
+// iHaveCredits sets the user's balance directly in the usage service's Redis.
+// There is no API that adds credits: the only source is the INITIAL_CREDITS
+// grant, which the smoke stack sets to 0.
+func (c *smokeCtx) iHaveCredits(amount int) error {
+	opts, err := redis.ParseURL(c.redisURL)
+	if err != nil {
+		return fmt.Errorf("REDIS_URL: %w", err)
+	}
+	rdb := redis.NewClient(opts)
+	defer rdb.Close()
+	return rdb.Set(context.Background(), "user:credits:"+c.userID, amount, 0).Err()
 }
 
 // ── Health steps ──────────────────────────────────────────────────────────────
@@ -45,26 +53,6 @@ func (c *smokeCtx) iCheckTheHealthOfService(name string) error {
 }
 
 // ── Credit steps ──────────────────────────────────────────────────────────────
-
-func (c *smokeCtx) iPurchaseCredits(amount int) error {
-	return c.post(c.usageURL+"/v1/credits/purchase", map[string]any{
-		"user_id": c.userID,
-		"credits": amount,
-	}, nil)
-}
-
-func (c *smokeCtx) iTryToPurchaseCredits(amount int) error {
-	return c.post(c.usageURL+"/v1/credits/purchase", map[string]any{
-		"user_id": c.userID,
-		"credits": amount,
-	}, nil)
-}
-
-func (c *smokeCtx) iPurchaseCreditsWithoutUserID() error {
-	return c.post(c.usageURL+"/v1/credits/purchase", map[string]any{
-		"credits": 100,
-	}, nil)
-}
 
 func (c *smokeCtx) iCheckMyBalance() error {
 	return c.get(fmt.Sprintf("%s/v1/users/%s/balance", c.usageURL, c.userID))
@@ -220,13 +208,6 @@ func (c *smokeCtx) theResponseStatusShouldBe(code int) error {
 func (c *smokeCtx) theResponseShouldContainStatus(status string) error {
 	if v := c.strField("status"); v != status {
 		return fmt.Errorf("expected status field %q, got %q", status, v)
-	}
-	return nil
-}
-
-func (c *smokeCtx) thePurchasedCreditsShouldBe(want int) error {
-	if got := c.floatField("purchased_credits"); got != float64(want) {
-		return fmt.Errorf("purchased_credits: got %.0f, want %d", got, want)
 	}
 	return nil
 }
@@ -423,15 +404,12 @@ func InitializeScenario(sc *godog.ScenarioContext) {
 	sc.Step(`^a unique test user$`, c.aUniqueTestUser)
 	sc.Step(`^a unique test user with no credits$`, c.aUniqueTestUserWithNoCredits)
 	sc.Step(`^a unique idempotency key$`, c.aUniqueIdempotencyKey)
-	sc.Step(`^I have purchased (\d+) credits$`, c.iHavePurchasedCredits)
+	sc.Step(`^I have (\d+) credits$`, c.iHaveCredits)
 
 	// Health
 	sc.Step(`^I check the health of the "([^"]*)" service$`, c.iCheckTheHealthOfService)
 
 	// Credits
-	sc.Step(`^I purchase (\d+) credits$`, c.iPurchaseCredits)
-	sc.Step(`^I try to purchase (\d+) credits$`, c.iTryToPurchaseCredits)
-	sc.Step(`^I purchase credits without a user ID$`, c.iPurchaseCreditsWithoutUserID)
 	sc.Step(`^I check my balance$`, c.iCheckMyBalance)
 
 	// Reservations
@@ -461,7 +439,6 @@ func InitializeScenario(sc *godog.ScenarioContext) {
 	// Assertions
 	sc.Step(`^the response status should be (\d+)$`, c.theResponseStatusShouldBe)
 	sc.Step(`^the response should contain status "([^"]*)"$`, c.theResponseShouldContainStatus)
-	sc.Step(`^the purchased_credits should be (\d+)$`, c.thePurchasedCreditsShouldBe)
 	sc.Step(`^the available_credits should be (\d+)$`, c.theAvailableCreditsShouldBe)
 	sc.Step(`^my balance should be (\d+)$`, c.myBalanceShouldBe)
 	sc.Step(`^the reservation status should be "([^"]*)"$`, c.theReservationStatusShouldBe)

@@ -97,7 +97,6 @@ func main() {
 	mux.HandleFunc("/v1/providers", s.handleProviders)
 	mux.HandleFunc("/v1/providers/validate", s.handleProviderValidation)
 	mux.HandleFunc("/v1/users/", s.handleUserBalance)
-	mux.HandleFunc("/v1/credits/purchase", s.handlePurchase)
 	mux.HandleFunc("/v1/admin/usage/daily", s.handleAdminUsageDaily)
 	mux.HandleFunc("/v1/admin/platform/today", s.handleAdminPlatformToday)
 	mux.HandleFunc("/v1/admin/usage/users", s.handleAdminUsageUsers)
@@ -113,22 +112,6 @@ func classifyReservationStatus(err error) int {
 	if errors.As(err, &upErr) {
 		switch upErr.StatusCode {
 		case http.StatusPaymentRequired, http.StatusTooManyRequests:
-			return upErr.StatusCode
-		}
-	}
-	return http.StatusServiceUnavailable
-}
-
-// classifyPurchaseStatus maps upstream usage-service failures for the purchase
-// proxy. A 404 means the usage purchase API is disabled (ENABLE_PURCHASE_API);
-// surface it as 503 so it isn't confused with an unknown gateway route.
-func classifyPurchaseStatus(err error) int {
-	var upErr *httpx.UpstreamError
-	if errors.As(err, &upErr) {
-		switch upErr.StatusCode {
-		case http.StatusNotFound:
-			return http.StatusServiceUnavailable
-		case http.StatusBadRequest, http.StatusPaymentRequired, http.StatusTooManyRequests:
 			return upErr.StatusCode
 		}
 	}
@@ -369,49 +352,6 @@ func (s *server) handleUserBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, balance)
-}
-
-// handlePurchase proxies POST /v1/credits/purchase to the usage service. The
-// usage endpoint is itself gated behind ENABLE_PURCHASE_API; when disabled it
-// returns 404, which we surface as 503 so callers can distinguish it from an
-// unknown route.
-func (s *server) handlePurchase(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req contracts.PurchaseCreditsRequest
-	if err := httpx.ReadJSON(r, &req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.Credits <= 0 {
-		http.Error(w, "credits must be positive", http.StatusBadRequest)
-		return
-	}
-	billingUserID, authErr := s.verifier.ResolveBillingUser(r.Context(), r, req.UserID)
-	if authErr != nil {
-		http.Error(w, authErr.Message, authErr.StatusCode)
-		return
-	}
-
-	reqID := ids.New("req")
-	purchaseReq := contracts.PurchaseCreditsRequest{UserID: billingUserID, Credits: req.Credits}
-	var out map[string]any
-	if err := httpx.PostJSON(r.Context(), s.client, s.usageURL+"/v1/credits/purchase", purchaseReq, &out, nil); err != nil {
-		log.Printf("purchase failed req=%s user=%s: %v", reqID, billingUserID, err)
-		http.Error(w, "unable to purchase credits (ref "+reqID+")", classifyPurchaseStatus(err))
-		return
-	}
-	// The usage service is reachable only through this proxy, so this is the one
-	// place a top-up can be recorded.
-	_ = s.emitLedgerEvent(r.Context(), contracts.LedgerEventRequest{
-		IdempotencyKey: ids.New("purchase"),
-		UserID:         billingUserID,
-		EventType:      "credits_purchased",
-		Credits:        req.Credits,
-	})
-	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (s *server) commitReservation(ctx context.Context, userID, reservationID string, actualCredits int64) error {

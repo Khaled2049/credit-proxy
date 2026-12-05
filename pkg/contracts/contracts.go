@@ -1,10 +1,5 @@
 package contracts
 
-type PurchaseCreditsRequest struct {
-	UserID  string `json:"user_id"`
-	Credits int64  `json:"credits"`
-}
-
 type BalanceResponse struct {
 	UserID            string `json:"user_id"`
 	AvailableCredits  int64  `json:"available_credits"`

@@ -71,7 +71,7 @@ docker-up:
 	docker compose up --build -d
 
 # Deterministic stack for the BDD smoke suite: new users get NO free grant, so
-# credits.feature's "purchase N -> balance N" assertions hold from a zero base.
+# credits.feature's exact-balance assertions hold from a zero base.
 docker-up-smoke:
 	INITIAL_CREDITS=0 docker compose up --build -d
 

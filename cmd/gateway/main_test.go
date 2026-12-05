@@ -146,26 +146,6 @@ func TestClassifyReservationStatus(t *testing.T) {
 	}
 }
 
-func TestClassifyPurchaseStatus(t *testing.T) {
-	cases := []struct {
-		name string
-		err  error
-		want int
-	}{
-		{"purchase api disabled surfaces as unavailable", &httpx.UpstreamError{StatusCode: 404, Body: "404 page not found"}, http.StatusServiceUnavailable},
-		{"bad request passes through", &httpx.UpstreamError{StatusCode: 400, Body: "positive credits required"}, 400},
-		{"usage internal error is not the user's fault", &httpx.UpstreamError{StatusCode: 500, Body: "redis down"}, http.StatusServiceUnavailable},
-		{"network error, no status", errors.New("dial tcp: connection refused"), http.StatusServiceUnavailable},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := classifyPurchaseStatus(tc.err); got != tc.want {
-				t.Errorf("classifyPurchaseStatus(%v) = %d, want %d", tc.err, got, tc.want)
-			}
-		})
-	}
-}
-
 func TestHandleUserBalance(t *testing.T) {
 	var gotPath string
 	usage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -206,78 +186,6 @@ func TestHandleUserBalanceBadPath(t *testing.T) {
 		if rr.Code != http.StatusNotFound {
 			t.Errorf("path %q: status = %d, want 404", path, rr.Code)
 		}
-	}
-}
-
-func TestHandlePurchase(t *testing.T) {
-	var gotBody map[string]any
-	var events []contracts.LedgerEventRequest
-	usage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/v1/events" {
-			var event contracts.LedgerEventRequest
-			_ = json.NewDecoder(r.Body).Decode(&event)
-			events = append(events, event)
-			httpx.WriteJSON(w, http.StatusOK, map[string]any{})
-			return
-		}
-		_ = json.NewDecoder(r.Body).Decode(&gotBody)
-		httpx.WriteJSON(w, http.StatusOK, map[string]any{
-			"user_id":           "user123",
-			"purchased_credits": 10000,
-			"available_credits": 11749,
-		})
-	}))
-	defer usage.Close()
-
-	s := newTestServer(usage.URL)
-	s.ledgerURL = usage.URL
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/credits/purchase",
-		strings.NewReader(`{"user_id":"user123","credits":10000}`))
-	s.handlePurchase(rr, req)
-
-	if rr.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 (body: %s)", rr.Code, rr.Body.String())
-	}
-	if gotBody["user_id"] != "user123" || gotBody["credits"].(float64) != 10000 {
-		t.Errorf("usage upstream body = %v, want user123/10000", gotBody)
-	}
-	var out map[string]any
-	_ = json.Unmarshal(rr.Body.Bytes(), &out)
-	if out["available_credits"].(float64) != 11749 {
-		t.Errorf("available_credits = %v, want 11749", out["available_credits"])
-	}
-	if len(events) != 1 || events[0].EventType != "credits_purchased" || events[0].Credits != 10000 || events[0].UserID != "user123" {
-		t.Errorf("ledger events = %+v, want one credits_purchased for 10000", events)
-	}
-}
-
-func TestHandlePurchaseDisabled(t *testing.T) {
-	usage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.NotFound(w, r) // usage returns 404 when ENABLE_PURCHASE_API is off
-	}))
-	defer usage.Close()
-
-	s := newTestServer(usage.URL)
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/credits/purchase",
-		strings.NewReader(`{"user_id":"user123","credits":10000}`))
-	s.handlePurchase(rr, req)
-
-	if rr.Code != http.StatusServiceUnavailable {
-		t.Errorf("status = %d, want 503 when purchase API disabled", rr.Code)
-	}
-}
-
-func TestHandlePurchaseRejectsNonPositive(t *testing.T) {
-	s := newTestServer("http://unused")
-	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/credits/purchase",
-		strings.NewReader(`{"user_id":"user123","credits":0}`))
-	s.handlePurchase(rr, req)
-
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("status = %d, want 400 for non-positive credits", rr.Code)
 	}
 }
 

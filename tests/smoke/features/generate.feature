@@ -4,7 +4,7 @@ Feature: End-to-End Credit-Metered Generation
 
   Background:
     Given a unique test user
-    And I have purchased 2000 credits
+    And I have 2000 credits
 
   Scenario: Successful generation debits actual credits
     When I generate text via the gateway with prompt "Write a dramatic opening scene for a space opera."

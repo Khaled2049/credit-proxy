@@ -106,7 +106,6 @@ func TestUsageDailyAggregates(t *testing.T) {
 		{"u3", "commit_failed", 4, `{}`, day1},
 		{"u3", "byok_chat", 0, tokens, day1},
 		{"u4", "mock_chat", 0, tokens, day1}, // tests are not usage
-		{"u1", "credits_purchased", 10000, `{}`, day1},
 		{"u1", "credits_committed", 2, tokens, day3},
 		{"u1", "credits_committed", 7, tokens, outside},
 	})
@@ -126,7 +125,7 @@ func TestUsageDailyAggregates(t *testing.T) {
 	}
 	want := UsageDay{
 		Day: "2026-10-20", PlatformRequests: 4, BYOKRequests: 1, FailedRequests: 2, UnknownUsageRequests: 1,
-		Credits: 12, PromptTokens: 400, CompletionTokens: 100, PurchasedCredits: 10000, ActiveUsers: 3,
+		Credits: 12, PromptTokens: 400, CompletionTokens: 100, ActiveUsers: 3,
 	}
 	if out.Days[0] != want {
 		t.Errorf("day 1 = %+v\nwant    %+v", out.Days[0], want)
