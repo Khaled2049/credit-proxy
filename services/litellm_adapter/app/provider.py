@@ -8,7 +8,14 @@ from typing import Any
 
 import litellm
 
-from .catalog import litellm_model
+from .catalog import (
+    PLATFORM_KEY_ENV,
+    ROUTE_ENV,
+    ModelNotSelectable,
+    litellm_model,
+    platform_model,
+    priced_platform_model,
+)
 from .contracts import ChatMessage, ChatRequest, ToolChoice, ToolSchema, Usage
 
 logger = logging.getLogger(__name__)
@@ -45,46 +52,31 @@ def classify_error(error: Exception) -> AdapterError:
     return AdapterError(502, "provider_error", True)
 
 
-ROUTE_ENV = {
-    "prose_draft_v1": "ROUTE_PROSE_DRAFT_MODEL",
-    "prose_rewrite_v1": "ROUTE_PROSE_REWRITE_MODEL",
-    "next_line_v1": "ROUTE_NEXT_LINE_MODEL",
-    "voice_analysis_v1": "ROUTE_VOICE_ANALYSIS_MODEL",
-}
-
-
-def _platform_identity(route_alias: str = "") -> tuple[str, str, str, str]:
+def _platform_identity(
+    route_alias: str = "", requested: str = "", priced: str = ""
+) -> tuple[str, str, str, str]:
     if route_alias and route_alias not in ROUTE_ENV:
         raise AdapterError(400, "invalid_route_alias", False)
-    task_model = os.getenv(ROUTE_ENV[route_alias], "").strip() if route_alias else ""
-    if task_model and "/" not in task_model:
-        raise AdapterError(503, "provider_unavailable", True)
-    configured = task_model or os.getenv("PLATFORM_MODEL", "").strip()
-    if configured and "/" in configured:
-        provider, model = configured.split("/", 1)
-    else:
-        provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
-        if provider == "claude":
-            provider = "anthropic"
-        model_env = {
-            "gemini": "GEMINI_MODEL",
-            "anthropic": "ANTHROPIC_MODEL",
-            "openai": "OPENAI_MODEL",
-        }.get(provider, "")
-        model = os.getenv(model_env, "").strip() if model_env else ""
     try:
-        canonical, selected, routed = litellm_model(provider, model or None)
+        # The gateway's priced model wins: it reserved credits at that model's
+        # price, so resolving the route or default again could run another.
+        if priced:
+            provider, model = priced_platform_model(priced)
+        else:
+            provider, model = platform_model(requested, route_alias)
+    except ModelNotSelectable:
+        if requested:
+            raise AdapterError(400, "model_not_available", False) from None
+        raise AdapterError(503, "provider_unavailable", True) from None
     except ValueError:
         raise AdapterError(503, "provider_unavailable", True) from None
-    api_key = os.getenv(
-        {
-            "gemini": "GEMINI_API_KEY",
-            "anthropic": "ANTHROPIC_API_KEY",
-            "openai": "OPENAI_API_KEY",
-        }[canonical],
-        "",
-    ).strip()
+    canonical, selected, routed = litellm_model(provider, model)
+    api_key = os.getenv(PLATFORM_KEY_ENV[canonical], "").strip()
     if not api_key:
+        # A writer's choice the platform can't serve is their error to see;
+        # a misconfigured default is ours.
+        if requested:
+            raise AdapterError(400, "model_not_available", False)
         raise AdapterError(503, "provider_unavailable", True)
     return canonical, selected, routed, api_key
 
@@ -100,7 +92,7 @@ def request_identity(request: ChatRequest) -> tuple[str, str, str, str]:
         except ValueError:
             raise AdapterError(400, "invalid_request", False) from None
         return canonical, selected, routed, request.byok_api_key
-    return _platform_identity(request.route_alias)
+    return _platform_identity(request.route_alias, request.model, request.priced_model)
 
 
 def _message(message: ChatMessage) -> dict[str, Any]:
@@ -180,13 +172,30 @@ def _usage(raw: Any) -> Usage:
     )
 
 
-def _provider_meta(call: dict[str, Any]) -> Any:
-    if call.get("provider_specific_fields") is not None:
-        return call["provider_specific_fields"]
-    if call.get("provider_meta") is not None:
-        return call["provider_meta"]
-    signature = call.get("thoughtSignature") or call.get("thought_signature")
-    return {"thoughtSignature": signature} if signature else None
+# LiteLLM's marker for a Gemini thought signature packed into a tool call id.
+THOUGHT_SIGNATURE_SEPARATOR = "__thought__"
+
+
+def _split_tool_call_id(raw_id: str) -> tuple[str, str | None]:
+    """The plain id and any thought signature LiteLLM appended to it.
+
+    The packed id runs to hundreds of characters, past what callers accept as
+    an id; the signature travels in provider_meta instead, under the key
+    LiteLLM reads back from provider_specific_fields."""
+    call_id, separator, signature = raw_id.partition(THOUGHT_SIGNATURE_SEPARATOR)
+    return call_id, (signature or None) if separator else None
+
+
+def _provider_meta(call: dict[str, Any], signature: str | None = None) -> Any:
+    meta = call.get("provider_specific_fields")
+    if meta is None:
+        meta = call.get("provider_meta")
+    if meta is None:
+        found = call.get("thought_signature") or call.get("thoughtSignature")
+        meta = {"thought_signature": found} if found else None
+    if signature and not (isinstance(meta, dict) and meta.get("thought_signature")):
+        meta = {**(meta if isinstance(meta, dict) else {}), "thought_signature": signature}
+    return meta
 
 
 async def completion(request: ChatRequest, *, stream: bool) -> Any:
@@ -256,18 +265,19 @@ async def stream_events(
             for raw_call in delta.get("tool_calls") or []:
                 call = _as_dict(raw_call)
                 function = _as_dict(call.get("function"))
+                call_id, signature = _split_tool_call_id(str(call.get("id") or ""))
                 event: dict[str, Any] = {
                     "type": "tool_call_delta",
                     "provider": canonical,
                     "model": selected,
                     "tool_call": {
                         "index": int(call.get("index") or 0),
-                        "tool_call_id": call.get("id") or "",
+                        "tool_call_id": call_id,
                         "name": function.get("name") or "",
                         "arguments_delta": function.get("arguments") or "",
                     },
                 }
-                meta = _provider_meta(call)
+                meta = _provider_meta(call, signature)
                 if meta is not None:
                     event["tool_call"]["provider_meta"] = meta
                 yield event

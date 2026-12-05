@@ -132,8 +132,8 @@ variable "initial_credits" {
   default     = "10000"
 }
 
-variable "tokens_per_credit" {
-  description = "Tokens per credit — gateway divides real token usage by this to bill credits (ceil, min 1)"
+variable "credit_micro_usd" {
+  description = "One credit's value in micro-dollars; usage is billed at each model's published price divided by this (ceil, min 1)"
   type        = string
   default     = "100"
 }
