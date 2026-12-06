@@ -151,13 +151,13 @@ def _clear_platform_env(monkeypatch):
 def test_requested_model_beats_route_and_default(monkeypatch):
     _clear_platform_env(monkeypatch)
     monkeypatch.setenv("LLM_PROVIDER", "gemini")
-    monkeypatch.setenv("PLATFORM_MODEL", "gemini/gemini-3.5-flash-lite")
+    monkeypatch.setenv("PLATFORM_MODEL", "gemini/gemini-2.5-flash")
     monkeypatch.setenv("ROUTE_NEXT_LINE_MODEL", "gemini/gemini-2.5-flash-lite")
     monkeypatch.setenv("GEMINI_API_KEY", "platform-key")
     request = ChatRequest.model_validate(
-        request_payload(route_alias="next_line_v1", model="gemini/gemini-2.5-pro")
+        request_payload(route_alias="next_line_v1", model="gemini/gemini-3.5-flash-lite")
     )
-    assert request_identity(request)[:2] == ("gemini", "gemini-2.5-pro")
+    assert request_identity(request)[:2] == ("gemini", "gemini-3.5-flash-lite")
     byok = request.model_copy(
         update={"byok_provider": "openai", "byok_api_key": "writer-key", "byok_model": "gpt-4o"}
     )
@@ -251,7 +251,10 @@ def test_public_catalog_reports_prices_availability_and_platform(monkeypatch):
         "input_pico_usd_per_token": 100_000,
         "output_pico_usd_per_token": 400_000,
     }
-    assert lite["available"] is True and lite["context_window"] > 0
+    # Priced and keyed, but not offered to platform users: BYOK only.
+    assert lite["platform"] is False and lite["available"] is False
+    offered = models["gemini/gemini-3.5-flash-lite"]
+    assert offered["available"] is True and offered["context_window"] > 0
     # Anthropic has no platform key here, so it is listed but not available.
     assert models["anthropic/claude-sonnet-4-6"]["available"] is False
     assert out["platform"] == {
@@ -267,7 +270,9 @@ def test_mock_mode_makes_every_priced_platform_model_available(monkeypatch):
     _clear_platform_env(monkeypatch)
     monkeypatch.setenv("LLM_PROVIDER", "mock")
     out = catalog_module.public_catalog()
-    assert all(m["available"] for p in out["providers"] for m in p["models"])
+    models = [m for p in out["providers"] for m in p["models"]]
+    assert all(m["available"] for m in models if m["platform"])
+    assert not any(m["available"] for m in models if not m["platform"])
     assert out["platform"]["mock"] is True
     assert out["platform"]["default"].startswith("gemini/")
 
@@ -343,3 +348,15 @@ def test_the_signature_goes_back_where_litellm_reads_it():
     call = _message(message)["tool_calls"][0]
     assert call["id"] == "call_123"
     assert call["provider_specific_fields"] == {"thought_signature": "sig"}
+
+
+def test_platform_offers_only_gemini_flash_lite():
+    """Platform credits pay for one cheap model. Every other model needs the
+    writer's own key; offering another is a cost decision, not a catalog edit."""
+    offered = [
+        f"{p['id']}/{m['id']}"
+        for p in catalog_module.catalog()["providers"]
+        for m in p["models"]
+        if m.get("platform") is True
+    ]
+    assert offered == ["gemini/gemini-3.5-flash-lite"]

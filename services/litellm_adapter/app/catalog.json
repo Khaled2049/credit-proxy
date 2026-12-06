@@ -21,21 +21,21 @@
           "description": "Lowest latency and cost for lightweight writing tasks.",
           "tier": "economy",
           "capabilities": ["text", "tools", "streaming"],
-          "platform": true
+          "platform": false
         },
         {
           "id": "gemini-2.5-flash",
           "label": "Gemini 2.5 Flash",
           "tier": "fast",
           "capabilities": ["chat", "streaming", "tools", "structured-output"],
-          "platform": true
+          "platform": false
         },
         {
           "id": "gemini-2.5-pro",
           "label": "Gemini 2.5 Pro",
           "tier": "quality",
           "capabilities": ["chat", "streaming", "tools", "structured-output"],
-          "platform": true
+          "platform": false
         }
       ]
     },
@@ -50,28 +50,28 @@
           "label": "Claude Haiku 5.5",
           "tier": "fast",
           "capabilities": ["chat", "streaming", "tools"],
-          "platform": true
+          "platform": false
         },
         {
           "id": "claude-haiku-4-5-20251001",
           "label": "Claude Haiku",
           "tier": "fast",
           "capabilities": ["chat", "streaming", "tools"],
-          "platform": true
+          "platform": false
         },
         {
           "id": "claude-sonnet-4-6",
           "label": "Claude Sonnet",
           "tier": "balanced",
           "capabilities": ["chat", "streaming", "tools"],
-          "platform": true
+          "platform": false
         },
         {
           "id": "claude-opus-4-7",
           "label": "Claude Opus",
           "tier": "quality",
           "capabilities": ["chat", "streaming", "tools"],
-          "platform": true
+          "platform": false
         }
       ]
     },
@@ -87,28 +87,28 @@
           "tier": "fast",
           "capabilities": ["chat", "streaming", "tools", "reasoning"],
           "reasoning_effort_with_tools": "none",
-          "platform": true
+          "platform": false
         },
         {
           "id": "gpt-4o-mini",
           "label": "GPT-4o Mini",
           "tier": "fast",
           "capabilities": ["chat", "streaming", "tools", "structured-output"],
-          "platform": true
+          "platform": false
         },
         {
           "id": "gpt-4o",
           "label": "GPT-4o",
           "tier": "quality",
           "capabilities": ["chat", "streaming", "tools", "structured-output"],
-          "platform": true
+          "platform": false
         },
         {
           "id": "o3-mini",
           "label": "o3-mini",
           "tier": "reasoning",
           "capabilities": ["chat", "streaming", "tools", "reasoning"],
-          "platform": true
+          "platform": false
         }
       ]
     }

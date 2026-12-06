@@ -145,6 +145,14 @@ picodollars), so a pricier model costs more credits.
   TTL would bill one model and run another. The gateway always overwrites a
   caller's `priced_model`.
 
+- **Platform credits pay for one model, `gemini/gemini-3.5-flash-lite`.** It is
+  the only catalog entry with `"platform": true`; every other model runs only
+  on a writer's own key, which ignores the flag. Platform keys for Anthropic or
+  OpenAI therefore add nothing for platform users. Offering another model on
+  credits is a cost decision: flip its flag and update
+  `test_platform_offers_only_gemini_flash_lite`. The default and route models
+  (`PLATFORM_MODEL`, `ROUTE_*`) are operator settings and need no flag, so keep
+  them on cheap models too.
 - **Prices are not hand-edited.** `make refresh-prices` regenerates
   `services/litellm_adapter/app/prices.generated.json` from LiteLLM's public
   price map; prices change only through a reviewed commit of that file. The
