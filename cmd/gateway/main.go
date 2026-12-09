@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/kh1011/creditproxy/pkg/contracts"
 	"github.com/kh1011/creditproxy/pkg/httpx"
 	"github.com/kh1011/creditproxy/pkg/ids"
+	"github.com/kh1011/creditproxy/pkg/pricing"
 	"github.com/kh1011/creditproxy/pkg/tokens"
 	"github.com/kh1011/creditproxy/pkg/version"
 	"golang.org/x/time/rate"
@@ -30,9 +32,11 @@ type server struct {
 	maxOutputTokens int64
 	maxPromptChars  int
 	maxChatInput    int
-	tokensPerCredit int64
-	rateLimiter     *userRateLimiter
-	internalToken   string
+	// picoPerCredit is one credit's value in picodollars (CREDIT_MICRO_USD).
+	picoPerCredit int64
+	pricing       pricingSource
+	rateLimiter   *userRateLimiter
+	internalToken string
 
 	streamClient             *http.Client
 	chatRateLimiter          *userRateLimiter
@@ -55,6 +59,10 @@ func main() {
 	if err := authConfig.Validate(); err != nil {
 		log.Fatal(err)
 	}
+	picoPerCredit, err := creditPicoFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
 	if authMode == authn.ModeDev {
 		log.Printf("WARNING: AUTH_MODE=dev accepts any caller and trusts the user_id in the request body; never expose this gateway beyond localhost")
 	}
@@ -67,7 +75,7 @@ func main() {
 		maxOutputTokens: getenvInt64("MAX_OUTPUT_TOKENS", 8192),
 		maxPromptChars:  int(getenvInt64("MAX_PROMPT_CHARS", 64000)),
 		maxChatInput:    int(getenvInt64("MAX_CHAT_INPUT_BYTES", 262144)),
-		tokensPerCredit: getenvInt64("TOKENS_PER_CREDIT", 100),
+		picoPerCredit:   picoPerCredit,
 		rateLimiter:     newUserRateLimiter(int(getenvInt64("MAX_REQUESTS_PER_MINUTE_PER_USER", 10))),
 		internalToken:   strings.TrimSpace(os.Getenv("INTERNAL_SERVICE_TOKEN")),
 
@@ -80,6 +88,13 @@ func main() {
 		localUnmetered:           getenvBool("LOCAL_UNMETERED", false),
 	}
 
+	s.pricing = &catalogCache{
+		client:  s.client,
+		url:     s.llmURL + "/v1/providers",
+		headers: s.llmHeaders(),
+		ttl:     time.Minute,
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/v1/generate", s.handleGenerate)
@@ -87,7 +102,6 @@ func main() {
 	mux.HandleFunc("/v1/providers", s.handleProviders)
 	mux.HandleFunc("/v1/providers/validate", s.handleProviderValidation)
 	mux.HandleFunc("/v1/users/", s.handleUserBalance)
-	mux.HandleFunc("/v1/credits/purchase", s.handlePurchase)
 	mux.HandleFunc("/v1/admin/usage/daily", s.handleAdminUsageDaily)
 	mux.HandleFunc("/v1/admin/platform/today", s.handleAdminPlatformToday)
 	mux.HandleFunc("/v1/admin/usage/users", s.handleAdminUsageUsers)
@@ -103,22 +117,6 @@ func classifyReservationStatus(err error) int {
 	if errors.As(err, &upErr) {
 		switch upErr.StatusCode {
 		case http.StatusPaymentRequired, http.StatusTooManyRequests:
-			return upErr.StatusCode
-		}
-	}
-	return http.StatusServiceUnavailable
-}
-
-// classifyPurchaseStatus maps upstream usage-service failures for the purchase
-// proxy. A 404 means the usage purchase API is disabled (ENABLE_PURCHASE_API);
-// surface it as 503 so it isn't confused with an unknown gateway route.
-func classifyPurchaseStatus(err error) int {
-	var upErr *httpx.UpstreamError
-	if errors.As(err, &upErr) {
-		switch upErr.StatusCode {
-		case http.StatusNotFound:
-			return http.StatusServiceUnavailable
-		case http.StatusBadRequest, http.StatusPaymentRequired, http.StatusTooManyRequests:
 			return upErr.StatusCode
 		}
 	}
@@ -202,10 +200,22 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	promptToks, estimatedTokens := tokens.Ceiling(len(req.Prompt), req.MaxOutputTokens)
-	estimatedCredits := tokens.ToCredits(estimatedTokens, s.tokensPerCredit)
+	var (
+		estimatedCredits int64
+		pricedModel      string
+		price            pricing.Price
+	)
 	reservationID := ""
 
 	if !isBYOK {
+		var status int
+		var code string
+		pricedModel, price, status, code = s.resolvePrice(r.Context(), "", req.RouteAlias)
+		if status != 0 {
+			http.Error(w, code+" (ref "+reqID+")", status)
+			return
+		}
+		estimatedCredits = s.estimateCredits(promptToks, req.MaxOutputTokens, price)
 		reservationID = ids.New("res")
 		reserveReq := contracts.ReservationRequest{
 			ReservationID:    reservationID,
@@ -225,7 +235,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			ReservationID:  reservationID,
 			EventType:      "credits_reserved",
 			Credits:        estimatedCredits,
-			Payload:        map[string]any{"prompt_tokens": promptToks, "estimated_total_tokens": estimatedTokens, "feature": feature, "route_alias": req.RouteAlias},
+			Payload:        map[string]any{"prompt_tokens": promptToks, "estimated_total_tokens": estimatedTokens, "feature": feature, "route_alias": req.RouteAlias, "priced_model": pricedModel},
 		})
 	}
 
@@ -241,6 +251,9 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		BYOKApiKey:      req.BYOKApiKey,
 		BYOKModel:       req.BYOKModel,
 		RouteAlias:      req.RouteAlias,
+		// Run the model the hold was priced at, not a route llmproxy resolves
+		// again from its own configuration.
+		PricedModel: pricedModel,
 	}
 	var llmHeaders map[string]string
 	if s.internalToken != "" {
@@ -265,10 +278,10 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Reconcile to the provider's real usage (llmproxy reports actual tokens when
-	// the provider returns them; otherwise a heuristic estimate).
-	actualTokens := genResp.Usage.TotalTokens
-	actualCredits := tokens.ToCredits(actualTokens, s.tokensPerCredit)
+	// the provider returns them; otherwise a heuristic estimate). BYOK costs none.
+	var actualCredits int64
 	if !isBYOK {
+		actualCredits = s.creditsFor(genResp.Usage, price)
 		if err := s.commitReservation(r.Context(), billingUserID, reservationID, actualCredits); err != nil {
 			_ = s.emitLedgerEvent(r.Context(), contracts.LedgerEventRequest{
 				IdempotencyKey: req.IdempotencyKey + ":commit_failed",
@@ -298,6 +311,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			"estimated_credits": estimatedCredits,
 			"actual_tokens":     genResp.Usage,
 			"model":             genResp.Model,
+			"priced_model":      pricedModel,
 			"byok":              isBYOK,
 			"feature":           feature,
 			"route_alias":       req.RouteAlias,
@@ -343,49 +357,6 @@ func (s *server) handleUserBalance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, balance)
-}
-
-// handlePurchase proxies POST /v1/credits/purchase to the usage service. The
-// usage endpoint is itself gated behind ENABLE_PURCHASE_API; when disabled it
-// returns 404, which we surface as 503 so callers can distinguish it from an
-// unknown route.
-func (s *server) handlePurchase(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	var req contracts.PurchaseCreditsRequest
-	if err := httpx.ReadJSON(r, &req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.Credits <= 0 {
-		http.Error(w, "credits must be positive", http.StatusBadRequest)
-		return
-	}
-	billingUserID, authErr := s.verifier.ResolveBillingUser(r.Context(), r, req.UserID)
-	if authErr != nil {
-		http.Error(w, authErr.Message, authErr.StatusCode)
-		return
-	}
-
-	reqID := ids.New("req")
-	purchaseReq := contracts.PurchaseCreditsRequest{UserID: billingUserID, Credits: req.Credits}
-	var out map[string]any
-	if err := httpx.PostJSON(r.Context(), s.client, s.usageURL+"/v1/credits/purchase", purchaseReq, &out, nil); err != nil {
-		log.Printf("purchase failed req=%s user=%s: %v", reqID, billingUserID, err)
-		http.Error(w, "unable to purchase credits (ref "+reqID+")", classifyPurchaseStatus(err))
-		return
-	}
-	// The usage service is reachable only through this proxy, so this is the one
-	// place a top-up can be recorded.
-	_ = s.emitLedgerEvent(r.Context(), contracts.LedgerEventRequest{
-		IdempotencyKey: ids.New("purchase"),
-		UserID:         billingUserID,
-		EventType:      "credits_purchased",
-		Credits:        req.Credits,
-	})
-	httpx.WriteJSON(w, http.StatusOK, out)
 }
 
 func (s *server) commitReservation(ctx context.Context, userID, reservationID string, actualCredits int64) error {
@@ -434,6 +405,23 @@ func getenvBool(key string, fallback bool) bool {
 		return fallback
 	}
 	return strings.EqualFold(raw, "true")
+}
+
+// creditPicoFromEnv reads CREDIT_MICRO_USD, one credit's value in
+// micro-dollars, as picodollars. Unlike other settings a bad value stops the
+// gateway instead of falling back: every charge scales with it, and a value
+// past the int64 range of the conversion would wrap and bill at a guess.
+func creditPicoFromEnv() (int64, error) {
+	raw := strings.TrimSpace(os.Getenv("CREDIT_MICRO_USD"))
+	if raw == "" {
+		return 100 * pricing.PicoPerMicroUSD, nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 || value > math.MaxInt64/pricing.PicoPerMicroUSD {
+		return 0, fmt.Errorf("CREDIT_MICRO_USD must be a whole number from 1 to %d, got %q",
+			int64(math.MaxInt64/pricing.PicoPerMicroUSD), raw)
+	}
+	return value * pricing.PicoPerMicroUSD, nil
 }
 
 func getenvInt64(key string, fallback int64) int64 {

@@ -24,9 +24,9 @@ The main endpoint. Two paths:
 
 **Platform-credits path (default):**
 1. Validate prompt (`MAX_PROMPT_CHARS`) and `max_output_tokens` (`MAX_OUTPUT_TOKENS`).
-2. Estimate credits: `(prompt tokens + max_output_tokens) / TOKENS_PER_CREDIT`.
+2. Resolve the model (`route_alias`, else the platform default) and its price from llmproxy's catalog, then estimate credits: `(prompt tokens × input price + max_output_tokens × output price) / CREDIT_MICRO_USD`. An unpriced model is refused with 503 `pricing_unavailable`.
 3. Reserve credits in **usage** (checks the platform daily cap first, then the user balance).
-4. Call **llmproxy** with the `X-Internal-Token` shared secret.
+4. Call **llmproxy** with the `X-Internal-Token` shared secret, naming the model priced in step 2 as `priced_model`. llmproxy runs that model rather than resolving the route or default itself, so the model run is the model billed even if its configuration changed since the gateway read the catalog.
 5. On success, commit the reservation with the provider's *actual* token usage (over/under-spend is reconciled). On LLM failure, release the reservation.
 6. Every step emits an event to **ledger** (`credits_reserved`, `credits_committed`, `credits_released`, `commit_failed`).
 
@@ -72,10 +72,6 @@ Errors: `400` (missing prompt, prompt too long, `max_output_tokens` over cap), `
 
 Proxies to usage. The `userId` is cross-checked against the caller's authenticated identity.
 
-### `POST /v1/credits/purchase`
-
-Proxies `{ "user_id", "credits" }` to usage. Returns `503` if the usage purchase API is disabled (`ENABLE_PURCHASE_API=false`), `429` when the per-user daily purchase cap is hit.
-
 ### `GET /health`
 
 `{ "status": "ok", "version": …, "commit": … }`
@@ -90,7 +86,6 @@ Redis keys:
 - `user:credits:<userID>` — integer balance
 - `reservation:<reservationID>` — hash: `user_id`, `amount`, `status` (`reserved` → `committed`/`released`)
 - `platform:daily:<YYYY-MM-DD>` — count of non-BYOK requests today (25 h TTL)
-- `user:purchases:<userID>:<YYYY-MM-DD>` — per-user purchase count today
 
 ### `POST /v1/reservations`
 
@@ -107,10 +102,6 @@ Cancels a hold and refunds the full reserved amount. Body: `{ "reason": "llm_fai
 ### `GET /v1/users/{userId}/balance`
 
 Returns `{ "user_id", "available_credits", "effective_credits" }`. Materializes the initial-credit grant for brand-new users.
-
-### `POST /v1/credits/purchase`
-
-Gated by `ENABLE_PURCHASE_API` (returns `404` when disabled). Enforces `MAX_PURCHASES_PER_DAY_PER_USER` (`429` when exceeded), then atomically adds credits. Returns `{ "user_id", "purchased_credits", "available_credits" }`.
 
 ---
 
@@ -158,21 +149,21 @@ Append-only record of every credit event. Never affects balances — it's the re
 
 ### `POST /v1/events`
 
-Body: `{ "idempotency_key", "user_id", "reservation_id"?, "event_type", "credits", "payload"? }`. Idempotent: replaying the same `idempotency_key` is a no-op upsert that returns the original row. Event types emitted by the gateway: `credits_reserved`, `credits_committed`, `credits_committed_unknown`, `credits_released`, `commit_failed`, `byok_generate`, `byok_chat`, `local_generate`, `mock_chat` and `credits_purchased` (a top-up; `credits` is the amount minted).
+Body: `{ "idempotency_key", "user_id", "reservation_id"?, "event_type", "credits", "payload"? }`. Idempotent: replaying the same `idempotency_key` is a no-op upsert that returns the original row. Event types emitted by the gateway: `credits_reserved`, `credits_committed`, `credits_committed_unknown`, `credits_released`, `commit_failed`, `byok_generate`, `byok_chat`, `local_generate` and `mock_chat`.
 
 Every generate and chat event carries a `feature` in its payload: the request's `feature` tag, or `other`. Commit events also carry `model` and, when the provider reported usage, `actual_tokens` (`prompt_tokens`, `completion_tokens`, `total_tokens`). Chat settlement events (commit, release, commit_failed and the BYOK/local/mock audit events) carry `provider` and `model` whenever the stream reported them. Payloads never contain prompt or response text. Ledger writes are best-effort: the gateway never fails a request over one, and logs each lost write as `ledger_event_dropped`, so totals derived from the ledger are a lower bound.
 
 ### `GET /v1/admin/usage/daily?from=YYYY-MM-DD&to=YYYY-MM-DD`
 
-Per UTC day, every day in the range present (quiet days are zeros): `platformRequests`, `byokRequests`, `failedRequests`, `unknownUsageRequests`, `credits`, `promptTokens`, `completionTokens`, `purchasedCredits`, `activeUsers`. A request is counted once, by its terminal event; `mock_chat` and `local_generate` are excluded. Defaults to the last 30 days; at most 90; `400` otherwise. Reached through the gateway route of the same path.
+Per UTC day, every day in the range present (quiet days are zeros): `platformRequests`, `byokRequests`, `failedRequests`, `unknownUsageRequests`, `credits`, `promptTokens`, `completionTokens`, `activeUsers`. A request is counted once, by its terminal event; `mock_chat` and `local_generate` are excluded. Defaults to the last 30 days; at most 90; `400` otherwise. Reached through the gateway route of the same path.
 
 ### `GET /v1/admin/usage/users?from=&to=&sort=credits|requests&limit=&dailyLimit=`
 
-The heaviest users in a range (default 25, at most 100), ordered by credits or requests. Per user: `platformRequests`, `byokRequests`, `failedRequests`, `credits`, `tokens`, `purchasedCredits`, `activeDays`, `peakDayRequests`, `heavyDays` (days with at least `dailyLimit` platform requests, default 100) and `mostPurchasesInADay`. Users whose only events are mock or local calls are left out.
+The heaviest users in a range (default 25, at most 100), ordered by credits or requests. Per user: `platformRequests`, `byokRequests`, `failedRequests`, `credits`, `tokens`, `activeDays`, `peakDayRequests` and `heavyDays` (days with at least `dailyLimit` platform requests, default 100). Users whose only events are mock or local calls are left out.
 
 ### `GET /v1/admin/usage/users/{userId}?from=&to=`
 
-One user's daily series (the same shape as `/v1/admin/usage/daily`) plus `purchases`: their top-ups in the range, newest first, at most 50.
+One user's daily series, the same shape as `/v1/admin/usage/daily`, plus `userId`.
 
 ### `GET /v1/users/{userId}/ledger`
 

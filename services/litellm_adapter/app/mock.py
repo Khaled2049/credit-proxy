@@ -144,7 +144,12 @@ async def mock_events(request: ChatRequest) -> AsyncIterator[dict[str, Any]]:
             )
         events = _load_fixture(script)
 
+    # Echo a selected platform model so model switching is testable without keys.
+    selected = request.model if "/" in request.model and not request.byok_provider else ""
     for event in events:
         if delay:
             await asyncio.sleep(delay)
+        if selected and event.get("model"):
+            provider, model = selected.split("/", 1)
+            event = {**event, "provider": provider, "model": model}
         yield event

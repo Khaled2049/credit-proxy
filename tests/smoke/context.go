@@ -15,6 +15,7 @@ import (
 
 type smokeCtx struct {
 	client        *http.Client
+	redisURL      string
 	gatewayURL    string
 	usageURL      string
 	llmURL        string
@@ -42,6 +43,7 @@ func newSmokeCtx() *smokeCtx {
 		usageURL:      getenv("USAGE_URL", "http://localhost:8081"),
 		llmURL:        getenv("LLMPROXY_URL", "http://localhost:8082"),
 		ledgerURL:     getenv("LEDGER_URL", "http://localhost:8083"),
+		redisURL:      getenv("REDIS_URL", "redis://localhost:6379"),
 		firebaseToken: getenv("FIREBASE_TOKEN", ""),
 	}
 }

@@ -13,9 +13,6 @@ func TestUsageUsersRanksAndCountsHeavyDays(t *testing.T) {
 	events := []seedEvent{
 		{"byok-heavy", "byok_chat", 0, tokens, "2026-10-20T01:00:00Z"},
 		{"mock-only", "mock_chat", 0, tokens, "2026-10-20T01:00:00Z"},
-		{"buyer", "credits_purchased", 10000, `{}`, "2026-10-21T01:00:00Z"},
-		{"buyer", "credits_purchased", 10000, `{}`, "2026-10-21T02:00:00Z"},
-		{"buyer", "credits_purchased", 10000, `{}`, "2026-10-21T03:00:00Z"},
 	}
 	// "spender": two requests a day on the 20th and 21st, so two heavy days at dailyLimit=2.
 	for _, at := range []string{"2026-10-20T01:00:00Z", "2026-10-20T02:00:00Z", "2026-10-21T01:00:00Z", "2026-10-21T02:00:00Z", "2026-10-22T01:00:00Z"} {
@@ -36,18 +33,13 @@ func TestUsageUsersRanksAndCountsHeavyDays(t *testing.T) {
 	}
 
 	code, byCredits := get("&dailyLimit=2")
-	if code != http.StatusOK || len(byCredits.Users) != 3 {
-		t.Fatalf("status %d users %+v; want spender, buyer and byok-heavy but not mock-only", code, byCredits.Users)
+	if code != http.StatusOK || len(byCredits.Users) != 2 {
+		t.Fatalf("status %d users %+v; want spender and byok-heavy but not mock-only", code, byCredits.Users)
 	}
 	spender := byCredits.Users[0]
 	want := UsageUser{UserID: "spender", PlatformRequests: 5, Credits: 50, Tokens: 150, ActiveDays: 3, PeakDayRequests: 2, HeavyDays: 2}
 	if spender != want {
 		t.Errorf("spender = %+v\nwant      %+v", spender, want)
-	}
-	for _, u := range byCredits.Users {
-		if u.UserID == "buyer" && (u.PurchasedCredits != 30000 || u.MostPurchasesDay != 3 || u.ActiveDays != 0) {
-			t.Errorf("buyer = %+v, want 30000 credits over 3 top-ups in one day and no active days", u)
-		}
 	}
 
 	_, byRequests := get("&sort=requests&limit=1")
@@ -67,8 +59,6 @@ func TestUsageUserDetail(t *testing.T) {
 	seed(t, db, []seedEvent{
 		{"u1", "credits_committed", 4, `{}`, "2026-10-21T01:00:00Z"},
 		{"u2", "credits_committed", 9, `{}`, "2026-10-21T01:00:00Z"},
-		{"u1", "credits_purchased", 10000, `{}`, "2026-10-21T02:00:00Z"},
-		{"u1", "credits_purchased", 50000, `{}`, "2026-10-30T02:00:00Z"}, // outside the range
 	})
 	s := &server{db: db}
 
@@ -83,9 +73,6 @@ func TestUsageUserDetail(t *testing.T) {
 	}
 	if out.UserID != "u1" || len(out.Days) != 3 || out.Days[1].Credits != 4 || out.Days[1].PlatformRequests != 1 {
 		t.Errorf("detail = %+v, want only u1's request on the 21st", out)
-	}
-	if len(out.Purchases) != 1 || out.Purchases[0].Credits != 10000 || out.Purchases[0].At != "2026-10-21T02:00:00Z" {
-		t.Errorf("purchases = %+v, want the one top-up inside the range", out.Purchases)
 	}
 
 	for _, path := range []string{"/v1/admin/usage/users/", "/v1/admin/usage/users/a/b"} {

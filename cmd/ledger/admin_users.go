@@ -19,11 +19,9 @@ type UsageUser struct {
 	FailedRequests   int64  `json:"failedRequests"`
 	Credits          int64  `json:"credits"`
 	Tokens           int64  `json:"tokens"`
-	PurchasedCredits int64  `json:"purchasedCredits"`
 	ActiveDays       int64  `json:"activeDays"`
 	PeakDayRequests  int64  `json:"peakDayRequests"`
 	HeavyDays        int64  `json:"heavyDays"`
-	MostPurchasesDay int64  `json:"mostPurchasesInADay"`
 }
 
 type UsageUsersResponse struct {
@@ -32,22 +30,15 @@ type UsageUsersResponse struct {
 	Users []UsageUser `json:"users"`
 }
 
-type Purchase struct {
-	At      string `json:"at"`
-	Credits int64  `json:"credits"`
-}
-
 type UsageUserDetail struct {
 	UsageDailyResponse
-	UserID    string     `json:"userId"`
-	Purchases []Purchase `json:"purchases"`
+	UserID string `json:"userId"`
 }
 
 const (
 	defaultTopUsers   = 25
 	maxTopUsers       = 100
 	defaultDailyLimit = 100
-	maxPurchaseRows   = 50
 )
 
 const usageUsersSQL = `
@@ -57,19 +48,17 @@ WITH per_day AS (
     count(*) FILTER (WHERE event_type IN ('byok_generate','byok_chat')) AS byok,
     count(*) FILTER (WHERE event_type IN ('credits_released','commit_failed')) AS failed,
     COALESCE(sum(credits) FILTER (WHERE event_type IN ('credits_committed','credits_committed_unknown')), 0) AS credits,
-    COALESCE(sum((payload->'actual_tokens'->>'total_tokens')::numeric) FILTER (WHERE event_type IN ('credits_committed','credits_committed_unknown','byok_generate','byok_chat')), 0) AS tokens,
-    COALESCE(sum(credits) FILTER (WHERE event_type = 'credits_purchased'), 0) AS purchased,
-    count(*) FILTER (WHERE event_type = 'credits_purchased') AS purchases
+    COALESCE(sum((payload->'actual_tokens'->>'total_tokens')::numeric) FILTER (WHERE event_type IN ('credits_committed','credits_committed_unknown','byok_generate','byok_chat')), 0) AS tokens
   FROM ledger_events
   WHERE created_at >= $1 AND created_at < $2
   GROUP BY 1, 2
 )
 SELECT user_id, sum(platform)::bigint, sum(byok)::bigint, sum(failed)::bigint, sum(credits)::bigint,
-  sum(tokens)::bigint, sum(purchased)::bigint,
-  count(*) FILTER (WHERE platform + byok > 0), max(platform), count(*) FILTER (WHERE platform >= $3), max(purchases)
+  sum(tokens)::bigint,
+  count(*) FILTER (WHERE platform + byok > 0), max(platform), count(*) FILTER (WHERE platform >= $3)
 FROM per_day
 GROUP BY user_id
-HAVING sum(platform) + sum(byok) + sum(purchased) > 0
+HAVING sum(platform) + sum(byok) > 0
 ORDER BY CASE WHEN $4 = 'requests' THEN sum(platform) + sum(byok) ELSE sum(credits) END DESC, user_id
 LIMIT $5`
 
@@ -118,7 +107,7 @@ func (s *server) handleAdminUsageUsers(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var u UsageUser
 		if err := rows.Scan(&u.UserID, &u.PlatformRequests, &u.BYOKRequests, &u.FailedRequests, &u.Credits, &u.Tokens,
-			&u.PurchasedCredits, &u.ActiveDays, &u.PeakDayRequests, &u.HeavyDays, &u.MostPurchasesDay); err != nil {
+			&u.ActiveDays, &u.PeakDayRequests, &u.HeavyDays); err != nil {
 			http.Error(w, "usage query failed", http.StatusInternalServerError)
 			return
 		}
@@ -132,7 +121,7 @@ func (s *server) handleAdminUsageUsers(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAdminUsageUser serves GET /v1/admin/usage/users/{userId}: one user's
-// daily series and their top-ups in the range.
+// daily series in the range.
 func (s *server) handleAdminUsageUser(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -153,29 +142,5 @@ func (s *server) handleAdminUsageUser(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "usage query failed", http.StatusInternalServerError)
 		return
 	}
-	rows, err := s.db.QueryContext(r.Context(), `
-SELECT created_at, credits FROM ledger_events
-WHERE user_id = $1 AND event_type = 'credits_purchased' AND created_at >= $2 AND created_at < $3
-ORDER BY created_at DESC LIMIT $4`, userID, from, to.AddDate(0, 0, 1), maxPurchaseRows)
-	if err != nil {
-		http.Error(w, "usage query failed", http.StatusInternalServerError)
-		return
-	}
-	defer rows.Close()
-	out := UsageUserDetail{UsageDailyResponse: daily, UserID: userID, Purchases: []Purchase{}}
-	for rows.Next() {
-		var at time.Time
-		var p Purchase
-		if err := rows.Scan(&at, &p.Credits); err != nil {
-			http.Error(w, "usage query failed", http.StatusInternalServerError)
-			return
-		}
-		p.At = at.UTC().Format(time.RFC3339)
-		out.Purchases = append(out.Purchases, p)
-	}
-	if rows.Err() != nil {
-		http.Error(w, "usage query failed", http.StatusInternalServerError)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, out)
+	httpx.WriteJSON(w, http.StatusOK, UsageUserDetail{UsageDailyResponse: daily, UserID: userID})
 }

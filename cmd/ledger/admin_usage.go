@@ -27,7 +27,6 @@ type UsageDay struct {
 	Credits              int64  `json:"credits"`
 	PromptTokens         int64  `json:"promptTokens"`
 	CompletionTokens     int64  `json:"completionTokens"`
-	PurchasedCredits     int64  `json:"purchasedCredits"`
 	ActiveUsers          int64  `json:"activeUsers"`
 }
 
@@ -73,7 +72,6 @@ SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
   COALESCE(sum(credits) FILTER (WHERE event_type IN ('credits_committed','credits_committed_unknown')), 0),
   COALESCE(sum((payload->'actual_tokens'->>'prompt_tokens')::numeric) FILTER (WHERE event_type IN ('credits_committed','credits_committed_unknown','byok_generate','byok_chat')), 0)::bigint,
   COALESCE(sum((payload->'actual_tokens'->>'completion_tokens')::numeric) FILTER (WHERE event_type IN ('credits_committed','credits_committed_unknown','byok_generate','byok_chat')), 0)::bigint,
-  COALESCE(sum(credits) FILTER (WHERE event_type = 'credits_purchased'), 0),
   count(DISTINCT user_id) FILTER (WHERE event_type IN ('credits_committed','credits_committed_unknown','credits_released','commit_failed','byok_generate','byok_chat'))
 FROM ledger_events
 WHERE created_at >= $1 AND created_at < $2 AND ($3 = '' OR user_id = $3)
@@ -90,7 +88,7 @@ func (s *server) usageDaily(ctx context.Context, from, to time.Time, userID stri
 	for rows.Next() {
 		var d UsageDay
 		if err := rows.Scan(&d.Day, &d.PlatformRequests, &d.BYOKRequests, &d.FailedRequests, &d.UnknownUsageRequests,
-			&d.Credits, &d.PromptTokens, &d.CompletionTokens, &d.PurchasedCredits, &d.ActiveUsers); err != nil {
+			&d.Credits, &d.PromptTokens, &d.CompletionTokens, &d.ActiveUsers); err != nil {
 			return UsageDailyResponse{}, err
 		}
 		byDay[d.Day] = d

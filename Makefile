@@ -6,7 +6,7 @@ LDFLAGS  := -X github.com/kh1011/creditproxy/pkg/version.Version=$(VERSION) \
             -X github.com/kh1011/creditproxy/pkg/version.Commit=$(COMMIT)
 
 .PHONY: help deps fmt test version tag build-images release \
-        run-gateway run-usage run-llmproxy run-ledger \
+        run-gateway run-usage run-llmproxy run-ledger refresh-prices \
         docker-up docker-up-smoke docker-down docker-logs smoke smoke-bdd
 
 help:
@@ -48,6 +48,11 @@ fmt:
 test:
 	go test ./...
 
+# Regenerate the model price snapshot from LiteLLM's public price map. Review
+# and commit the diff: it changes what platform users are charged.
+refresh-prices:
+	python3 -I services/litellm_adapter/scripts/refresh_prices.py
+
 run-gateway:
 	AUTH_MODE=$${AUTH_MODE:-dev} go run -ldflags "$(LDFLAGS)" ./cmd/gateway
 
@@ -66,9 +71,12 @@ docker-up:
 	docker compose up --build -d
 
 # Deterministic stack for the BDD smoke suite: new users get NO free grant, so
-# credits.feature's "purchase N -> balance N" assertions hold from a zero base.
+# credits.feature's exact-balance assertions hold from a zero base. The smoke
+# file publishes Redis and the internal services on loopback for the suite.
+SMOKE_COMPOSE = -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.smoke.yml
+
 docker-up-smoke:
-	INITIAL_CREDITS=0 docker compose up --build -d
+	INITIAL_CREDITS=0 docker compose $(SMOKE_COMPOSE) up --build -d
 
 docker-down:
 	docker compose down

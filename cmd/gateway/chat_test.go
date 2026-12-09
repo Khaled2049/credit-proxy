@@ -150,10 +150,11 @@ func newChatServer(url string) *server {
 		maxOutputTokens:          8192,
 		maxPromptChars:           64000,
 		maxChatInput:             262144,
-		tokensPerCredit:          100,
+		picoPerCredit:            testPicoPerCredit,
 		rateLimiter:              newUserRateLimiter(10),
 		chatRateLimiter:          newUserRateLimiter(60),
 		platformInferenceEnabled: true,
+		pricing:                  testPricing(),
 	}
 }
 
@@ -174,7 +175,7 @@ func chatRequestBody(t *testing.T) string {
 
 const (
 	textDeltaEvent = `{"type":"text_delta","text":"hi"}`
-	// 450 total tokens at TOKENS_PER_CREDIT=100 reconciles to 5 credits.
+	// 450 total tokens at the test price (100 tokens per credit) reconciles to 5 credits.
 	usageEvent = `{"type":"usage","usage":{"prompt_tokens":200,"completion_tokens":250,"total_tokens":450}}`
 	doneEvent  = `{"type":"done","finish_reason":"stop"}`
 	errorEvent = `{"type":"error","error":{"code":"provider_unavailable","message":"upstream died"}}`

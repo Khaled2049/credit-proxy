@@ -13,6 +13,7 @@ import (
 	"github.com/kh1011/creditproxy/pkg/contracts"
 	"github.com/kh1011/creditproxy/pkg/httpx"
 	"github.com/kh1011/creditproxy/pkg/ids"
+	"github.com/kh1011/creditproxy/pkg/pricing"
 	"github.com/kh1011/creditproxy/pkg/tokens"
 )
 
@@ -116,8 +117,22 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	promptTokens, estimatedTokens := tokens.Ceiling(len(input), req.MaxOutputTokens)
-	estimatedCredits := tokens.ToCredits(estimatedTokens, s.tokensPerCredit)
+	var (
+		estimatedCredits int64
+		pricedModel      string
+		price            pricing.Price
+	)
 	reservationID := ""
+	if metered {
+		var status int
+		var code string
+		pricedModel, price, status, code = s.resolvePrice(r.Context(), req.Model, req.RouteAlias)
+		if status != 0 {
+			writeChatError(w, status, code, reqID)
+			return
+		}
+		estimatedCredits = s.estimateCredits(promptTokens, req.MaxOutputTokens, price)
+	}
 
 	// Reserve before a single byte is written, so a refusal is still an HTTP
 	// status the caller can branch on rather than an error frame arriving after
@@ -142,7 +157,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 			ReservationID:  reservationID,
 			EventType:      "credits_reserved",
 			Credits:        estimatedCredits,
-			Payload:        map[string]any{"prompt_tokens": promptTokens, "estimated_total_tokens": estimatedTokens, "surface": "chat", "feature": feature, "route_alias": req.RouteAlias},
+			Payload:        map[string]any{"prompt_tokens": promptTokens, "estimated_total_tokens": estimatedTokens, "surface": "chat", "feature": feature, "route_alias": req.RouteAlias, "priced_model": pricedModel},
 		})
 	}
 
@@ -150,6 +165,10 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 	upstream.UserID = billingUserID
 	upstream.ReservationID = reservationID
 	upstream.IdempotencyKey = req.IdempotencyKey
+	// Bind the run to the model the hold was priced at. Left to llmproxy, an
+	// implicit model resolves from its own current route or default, which can
+	// differ from the gateway's cached catalog during a rollout.
+	upstream.PricedModel = pricedModel
 
 	var llmHeaders map[string]string
 	if s.internalToken != "" {
@@ -164,6 +183,8 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 			idempotencyKey:   req.IdempotencyKey,
 			billing:          billing,
 			estimatedCredits: estimatedCredits,
+			price:            price,
+			pricedModel:      pricedModel,
 			feature:          feature,
 			routeAlias:       req.RouteAlias,
 		})
@@ -198,7 +219,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 			if !metered {
 				event.Credits = 0
 			} else if event.Usage != nil {
-				actualCredits = tokens.ToCredits(event.Usage.TotalTokens, s.tokensPerCredit)
+				actualCredits = s.creditsFor(*event.Usage, price)
 				event.Credits = actualCredits
 			}
 		case contracts.ChatEventError:
@@ -241,6 +262,8 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		sawUsage:         sawUsage,
 		actualCredits:    actualCredits,
 		estimatedCredits: estimatedCredits,
+		price:            price,
+		pricedModel:      pricedModel,
 		feature:          feature,
 		routeAlias:       req.RouteAlias,
 		provider:         provider,
@@ -286,7 +309,7 @@ func (s *server) bufferedChat(w http.ResponseWriter, r *http.Request, upstream c
 	}
 
 	if p.billing == billingPlatform {
-		p.actualCredits = tokens.ToCredits(resp.Usage.TotalTokens, s.tokensPerCredit)
+		p.actualCredits = s.creditsFor(resp.Usage, p.price)
 		resp.Credits = p.actualCredits
 	} else {
 		resp.Credits = 0
@@ -311,13 +334,15 @@ type settleParams struct {
 	sawUsage         bool
 	actualCredits    int64
 	estimatedCredits int64
+	price            pricing.Price
 
 	// Reporting only; none of these affect what is billed.
-	feature    string
-	routeAlias string
-	provider   string
-	model      string
-	usage      *contracts.GenerateUsage
+	pricedModel string
+	feature     string
+	routeAlias  string
+	provider    string
+	model       string
+	usage       *contracts.GenerateUsage
 }
 
 // ledgerPayload adds the reporting fields to a settlement event's payload.
@@ -325,6 +350,9 @@ func (p settleParams) ledgerPayload(fields map[string]any) map[string]any {
 	fields["surface"] = "chat"
 	fields["feature"] = p.feature
 	fields["route_alias"] = p.routeAlias
+	if p.pricedModel != "" {
+		fields["priced_model"] = p.pricedModel
+	}
 	if p.model != "" {
 		fields["provider"] = p.provider
 		fields["model"] = p.model

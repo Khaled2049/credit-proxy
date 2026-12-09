@@ -146,16 +146,6 @@ resource "google_cloud_run_v2_service" "usage" {
       }
 
       env {
-        name  = "ENABLE_PURCHASE_API"
-        value = var.enable_purchase_api
-      }
-
-      env {
-        name  = "MAX_PURCHASES_PER_DAY_PER_USER"
-        value = var.max_purchases_per_day_per_user
-      }
-
-      env {
         name  = "PLATFORM_DAILY_CREDIT_LIMIT"
         value = var.platform_daily_credit_limit
       }
@@ -541,8 +531,8 @@ resource "google_cloud_run_v2_service" "gateway" {
       }
 
       env {
-        name  = "TOKENS_PER_CREDIT"
-        value = var.tokens_per_credit
+        name  = "CREDIT_MICRO_USD"
+        value = var.credit_micro_usd
       }
 
       env {

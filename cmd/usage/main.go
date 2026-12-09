@@ -94,11 +94,9 @@ return {1, "released", tostring(reserved)}
 
 type server struct {
 	rdb                 *redis.Client
-	enablePurchase      bool
 	platformDailyLimit  int64
 	platformCreditLimit int64
 	initialCredits      int64
-	maxPurchasesPerDay  int64
 }
 
 func main() {
@@ -126,25 +124,14 @@ func main() {
 	if initialCredits < 0 {
 		initialCredits = 0
 	}
-	maxPurchasesPerDay, _ := strconv.ParseInt(getenv("MAX_PURCHASES_PER_DAY_PER_USER", "3"), 10, 64)
-	if maxPurchasesPerDay <= 0 {
-		maxPurchasesPerDay = 3
-	}
 	s := &server{
-		rdb: rdb,
-		// Defaults to false on purpose: top-up mints credits with no payment step,
-		// so an unconfigured deployment should not expose it. Every real
-		// deployment sets this explicitly (terraform var enable_purchase_api,
-		// .env.example, docker-compose) — the mismatch is fail-safe, not drift.
-		enablePurchase:      strings.EqualFold(getenv("ENABLE_PURCHASE_API", "false"), "true"),
+		rdb:                 rdb,
 		platformDailyLimit:  platformDailyLimit,
 		platformCreditLimit: platformCreditLimit,
 		initialCredits:      initialCredits,
-		maxPurchasesPerDay:  maxPurchasesPerDay,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", s.handleHealth)
-	mux.HandleFunc("/v1/credits/purchase", s.handlePurchase)
 	mux.HandleFunc("/v1/reservations", s.handleCreateReservation)
 	mux.HandleFunc("/v1/reservations/", s.handleReservationAction)
 	mux.HandleFunc("/v1/users/", s.handleUserRoutes)
@@ -160,65 +147,6 @@ func (s *server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"status":  "ok",
 		"version": version.Version,
 		"commit":  version.Commit,
-	})
-}
-
-func (s *server) handlePurchase(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	if !s.enablePurchase {
-		http.NotFound(w, r)
-		return
-	}
-	var req contracts.PurchaseCreditsRequest
-	if err := httpx.ReadJSON(r, &req); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if req.UserID == "" || req.Credits <= 0 {
-		http.Error(w, "user_id and positive credits are required", http.StatusBadRequest)
-		return
-	}
-	// Per-user daily purchase cap, enforced atomically before any credits are
-	// minted so a burst of concurrent requests can't slip past it. Keyed on the
-	// UTC date; the counter auto-expires after 25h so it resets at midnight with
-	// no cleanup. Reuses the same increment-under-limit script as the platform cap.
-	today := time.Now().UTC().Format("2006-01-02")
-	purchaseCountKey := "user:purchases:" + req.UserID + ":" + today
-	allowed, err := s.rdb.Eval(
-		r.Context(),
-		platformDailyScript,
-		[]string{purchaseCountKey},
-		s.maxPurchasesPerDay,
-		90000,
-	).Int64()
-	if err != nil {
-		http.Error(w, "purchase limit check failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	if allowed == 0 {
-		http.Error(w, "daily purchase limit reached", http.StatusTooManyRequests)
-		return
-	}
-	// Seed the free grant first so topping up before the first generation adds
-	// to the initial balance rather than clobbering it (IncrBy on an absent key
-	// would otherwise create it at just the purchased amount).
-	if err := s.ensureInitialCredits(r.Context(), req.UserID); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	key := userCreditsKey(req.UserID)
-	newBal, err := s.rdb.IncrBy(r.Context(), key, req.Credits).Result()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{
-		"user_id":           req.UserID,
-		"purchased_credits": req.Credits,
-		"available_credits": newBal,
 	})
 }
 

@@ -164,35 +164,6 @@ paths:
           description: Authentication failed
         "503":
           description: Usage service unavailable
-  /v1/credits/purchase:
-    post:
-      tags: [credits]
-      summary: Purchase credits
-      description: |
-        Proxies to the usage service. Returns 503 when the usage purchase API is
-        disabled (`ENABLE_PURCHASE_API=false`).
-      operationId: purchaseCredits
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PurchaseCreditsRequest"
-      responses:
-        "200":
-          description: Credits added
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PurchaseCreditsResponse"
-        "400":
-          description: credits must be positive
-        "401":
-          description: Authentication failed
-        "429":
-          description: Per-user daily purchase limit reached
-        "503":
-          description: Purchase API disabled or usage service unavailable
   /v1/chat:
     post:
       tags: [generation]
@@ -506,26 +477,3 @@ components:
           format: int64
         last_reservation_id:
           type: string
-    PurchaseCreditsRequest:
-      type: object
-      required: [credits]
-      properties:
-        user_id:
-          type: string
-          example: user_123
-        credits:
-          type: integer
-          format: int64
-          minimum: 1
-          example: 5000
-    PurchaseCreditsResponse:
-      type: object
-      properties:
-        user_id:
-          type: string
-        purchased_credits:
-          type: integer
-          format: int64
-        available_credits:
-          type: integer
-          format: int64

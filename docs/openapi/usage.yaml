@@ -149,34 +149,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BalanceResponse"
-  /v1/credits/purchase:
-    post:
-      tags: [credits]
-      summary: Purchase credits
-      description: |
-        Gated behind `ENABLE_PURCHASE_API` (returns 404 when disabled). Enforces
-        an atomic per-user daily purchase cap (`MAX_PURCHASES_PER_DAY_PER_USER`,
-        default 3), then adds credits to the balance.
-      operationId: purchaseCredits
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/PurchaseCreditsRequest"
-      responses:
-        "200":
-          description: Credits added
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/PurchaseCreditsResponse"
-        "400":
-          description: user_id and positive credits are required
-        "404":
-          description: Purchase API disabled (ENABLE_PURCHASE_API=false)
-        "429":
-          description: Daily purchase limit reached
 components:
   parameters:
     ReservationId:
@@ -268,28 +240,5 @@ components:
           type: integer
           format: int64
         effective_credits:
-          type: integer
-          format: int64
-    PurchaseCreditsRequest:
-      type: object
-      required: [user_id, credits]
-      properties:
-        user_id:
-          type: string
-          example: user_123
-        credits:
-          type: integer
-          format: int64
-          minimum: 1
-          example: 5000
-    PurchaseCreditsResponse:
-      type: object
-      properties:
-        user_id:
-          type: string
-        purchased_credits:
-          type: integer
-          format: int64
-        available_credits:
           type: integer
           format: int64
