@@ -12,6 +12,7 @@ import (
 	authn "github.com/kh1011/creditproxy/pkg/auth"
 	"github.com/kh1011/creditproxy/pkg/contracts"
 	"github.com/kh1011/creditproxy/pkg/httpx"
+	"github.com/kh1011/creditproxy/pkg/pricing"
 )
 
 // newTestServer wires a gateway server whose usage upstream is the given stub.
@@ -309,5 +310,22 @@ func TestHandleGenerateKillSwitchBlocksPlatformOnly(t *testing.T) {
 	s.platformInferenceEnabled = true
 	if code := generate(`{"user_id":"user123","prompt":"hello"}`); code != http.StatusOK {
 		t.Fatalf("platform request with switch on: status = %d, want 200", code)
+	}
+}
+
+func TestCreditMicroUSDIsValidatedAtStartup(t *testing.T) {
+	for raw, want := range map[string]int64{"": 100 * pricing.PicoPerMicroUSD, "250": 250 * pricing.PicoPerMicroUSD} {
+		t.Setenv("CREDIT_MICRO_USD", raw)
+		if got, err := creditPicoFromEnv(); err != nil || got != want {
+			t.Fatalf("%q: got %d %v; want %d", raw, got, err, want)
+		}
+	}
+	// A bad value stops the gateway rather than billing at a default or a
+	// wrapped product.
+	for _, raw := range []string{"0", "-5", "abc", "1.5", "9223372036855"} {
+		t.Setenv("CREDIT_MICRO_USD", raw)
+		if got, err := creditPicoFromEnv(); err == nil {
+			t.Fatalf("%q: accepted as %d", raw, got)
+		}
 	}
 }

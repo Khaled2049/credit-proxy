@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -58,6 +59,10 @@ func main() {
 	if err := authConfig.Validate(); err != nil {
 		log.Fatal(err)
 	}
+	picoPerCredit, err := creditPicoFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
 	if authMode == authn.ModeDev {
 		log.Printf("WARNING: AUTH_MODE=dev accepts any caller and trusts the user_id in the request body; never expose this gateway beyond localhost")
 	}
@@ -70,7 +75,7 @@ func main() {
 		maxOutputTokens: getenvInt64("MAX_OUTPUT_TOKENS", 8192),
 		maxPromptChars:  int(getenvInt64("MAX_PROMPT_CHARS", 64000)),
 		maxChatInput:    int(getenvInt64("MAX_CHAT_INPUT_BYTES", 262144)),
-		picoPerCredit:   getenvInt64("CREDIT_MICRO_USD", 100) * pricing.PicoPerMicroUSD,
+		picoPerCredit:   picoPerCredit,
 		rateLimiter:     newUserRateLimiter(int(getenvInt64("MAX_REQUESTS_PER_MINUTE_PER_USER", 10))),
 		internalToken:   strings.TrimSpace(os.Getenv("INTERNAL_SERVICE_TOKEN")),
 
@@ -400,6 +405,23 @@ func getenvBool(key string, fallback bool) bool {
 		return fallback
 	}
 	return strings.EqualFold(raw, "true")
+}
+
+// creditPicoFromEnv reads CREDIT_MICRO_USD, one credit's value in
+// micro-dollars, as picodollars. Unlike other settings a bad value stops the
+// gateway instead of falling back: every charge scales with it, and a value
+// past the int64 range of the conversion would wrap and bill at a guess.
+func creditPicoFromEnv() (int64, error) {
+	raw := strings.TrimSpace(os.Getenv("CREDIT_MICRO_USD"))
+	if raw == "" {
+		return 100 * pricing.PicoPerMicroUSD, nil
+	}
+	value, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || value <= 0 || value > math.MaxInt64/pricing.PicoPerMicroUSD {
+		return 0, fmt.Errorf("CREDIT_MICRO_USD must be a whole number from 1 to %d, got %q",
+			int64(math.MaxInt64/pricing.PicoPerMicroUSD), raw)
+	}
+	return value * pricing.PicoPerMicroUSD, nil
 }
 
 func getenvInt64(key string, fallback int64) int64 {
