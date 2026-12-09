@@ -12,6 +12,7 @@ import (
 
 	"github.com/kh1011/creditproxy/pkg/contracts"
 	"github.com/kh1011/creditproxy/pkg/pricing"
+	"golang.org/x/sync/singleflight"
 )
 
 // pricingSource supplies the price catalog. Tests inject a fixed one.
@@ -26,32 +27,67 @@ func (s staticPricing) Catalog(context.Context) (*pricing.Catalog, error) { retu
 // catalogCache reads llmproxy's /v1/providers and keeps it for ttl. A failed
 // refresh keeps serving the last good copy; with none, metered calls are
 // refused rather than billed at a guessed price.
+//
+// The lock guards only the cached fields, never a fetch. Once a copy exists a
+// stale one is served at once while a single background refresh runs, so a
+// slow llmproxy cannot queue metered requests behind each other; a failed
+// refresh waits retryAfter before the next try instead of every request
+// starting its own.
 type catalogCache struct {
 	client  *http.Client
 	url     string
 	headers map[string]string
 	ttl     time.Duration
 
-	mu        sync.Mutex
-	cached    *pricing.Catalog
-	fetchedAt time.Time
+	mu          sync.Mutex
+	cached      *pricing.Catalog
+	nextRefresh time.Time
+	group       singleflight.Group
 }
+
+const (
+	catalogFetchTimeout = 5 * time.Second
+	catalogRetryAfter   = 10 * time.Second
+)
 
 func (c *catalogCache) Catalog(ctx context.Context) (*pricing.Catalog, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.cached != nil && time.Since(c.fetchedAt) < c.ttl {
-		return c.cached, nil
+	cached, due := c.cached, !time.Now().Before(c.nextRefresh)
+	c.mu.Unlock()
+	if cached != nil {
+		if due {
+			c.group.DoChan("catalog", c.refresh)
+		}
+		return cached, nil
 	}
+	// No copy yet: wait for the one fetch in flight, but not past the caller.
+	select {
+	case res := <-c.group.DoChan("catalog", c.refresh):
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		return res.Val.(*pricing.Catalog), nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// refresh fetches on its own deadline, detached from any one request, so a
+// caller that gives up does not cancel it for the others waiting on it.
+func (c *catalogCache) refresh() (any, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), catalogFetchTimeout)
+	defer cancel()
 	fresh, err := c.fetch(ctx)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if err != nil {
+		c.nextRefresh = time.Now().Add(catalogRetryAfter)
 		if c.cached != nil {
 			log.Printf("pricing catalog refresh failed, keeping last copy: %v", err)
-			return c.cached, nil
 		}
 		return nil, err
 	}
-	c.cached, c.fetchedAt = fresh, time.Now()
+	c.cached, c.nextRefresh = fresh, time.Now().Add(c.ttl)
 	return fresh, nil
 }
 
