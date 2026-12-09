@@ -38,6 +38,11 @@ make docker-logs
 
 # End-to-end smoke test (requires running stack)
 make smoke
+
+# BDD smoke suite: INITIAL_CREDITS=0, and Redis plus the internal services
+# published on loopback (docker-compose.smoke.yml) so it can seed balances
+make docker-up-smoke
+make smoke-bdd
 ```
 
 ## Architecture

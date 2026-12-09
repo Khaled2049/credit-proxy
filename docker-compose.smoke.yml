@@ -1,0 +1,17 @@
+# Smoke-suite overrides, used only by `make docker-up-smoke`. The BDD suite
+# calls the internal services directly and seeds balances in Redis, since no
+# API adds credits, so it needs them on the host. Loopback only; the base
+# compose and the dev override keep them off it.
+services:
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+  usage:
+    ports:
+      - "127.0.0.1:8081:8081"
+  llmproxy:
+    ports:
+      - "127.0.0.1:8082:8082"
+  ledger:
+    ports:
+      - "127.0.0.1:8083:8083"

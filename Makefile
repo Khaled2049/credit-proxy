@@ -71,9 +71,12 @@ docker-up:
 	docker compose up --build -d
 
 # Deterministic stack for the BDD smoke suite: new users get NO free grant, so
-# credits.feature's exact-balance assertions hold from a zero base.
+# credits.feature's exact-balance assertions hold from a zero base. The smoke
+# file publishes Redis and the internal services on loopback for the suite.
+SMOKE_COMPOSE = -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.smoke.yml
+
 docker-up-smoke:
-	INITIAL_CREDITS=0 docker compose up --build -d
+	INITIAL_CREDITS=0 docker compose $(SMOKE_COMPOSE) up --build -d
 
 docker-down:
 	docker compose down
