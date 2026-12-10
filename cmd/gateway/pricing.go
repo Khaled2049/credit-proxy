@@ -2,15 +2,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/kh1011/creditproxy/pkg/contracts"
+	"github.com/kh1011/creditproxy/pkg/httpx"
 	"github.com/kh1011/creditproxy/pkg/pricing"
 	"golang.org/x/sync/singleflight"
 )
@@ -91,24 +91,11 @@ func (c *catalogCache) refresh() (any, error) {
 	return fresh, nil
 }
 
+// fetch goes through httpx so it carries the Cloud Run identity token, like
+// every other gateway → llmproxy hop; without it llmproxy answers 403.
 func (c *catalogCache) fetch(ctx context.Context) (*pricing.Catalog, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.url, nil)
-	if err != nil {
-		return nil, err
-	}
-	for k, v := range c.headers {
-		req.Header.Set(k, v)
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("catalog status %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
+	var raw json.RawMessage
+	if err := httpx.GetJSON(ctx, c.client, c.url, &raw, c.headers); err != nil {
 		return nil, err
 	}
 	return pricing.Parse(raw)
