@@ -14,6 +14,7 @@ from .catalog import (
     ModelNotSelectable,
     litellm_model,
     model_entry,
+    ollama_base_url,
     platform_model,
     priced_platform_model,
 )
@@ -72,6 +73,9 @@ def _platform_identity(
     except ValueError:
         raise AdapterError(503, "provider_unavailable", True) from None
     canonical, selected, routed = litellm_model(provider, model)
+    if canonical == "ollama":
+        # A local Ollama takes no key; LiteLLM still wants a non-empty one.
+        return canonical, selected, routed, "ollama"
     api_key = os.getenv(PLATFORM_KEY_ENV[canonical], "").strip()
     if not api_key:
         # A writer's choice the platform can't serve is their error to see;
@@ -85,6 +89,9 @@ def _platform_identity(
 def request_identity(request: ChatRequest) -> tuple[str, str, str, str]:
     if request.byok_provider or request.byok_api_key:
         if not request.byok_provider or not request.byok_api_key:
+            raise AdapterError(400, "invalid_request", False)
+        if request.byok_provider.strip().lower() == "ollama":
+            # The local model belongs to the platform; a writer's key can't route to it.
             raise AdapterError(400, "invalid_request", False)
         try:
             canonical, selected, routed = litellm_model(
@@ -214,6 +221,12 @@ async def completion(request: ChatRequest, *, stream: bool) -> Any:
         "num_retries": 0,
         "drop_params": True,
     }
+    if provider == "ollama":
+        params["api_base"] = ollama_base_url()
+        # Ollama silently drops the start of a prompt longer than its context.
+        params["num_ctx"] = int(os.getenv("OLLAMA_NUM_CTX", "16384"))
+        # LiteLLM maps this to think=false, so a thinking model writes prose at once.
+        params["reasoning_effort"] = "none"
     entry = model_entry(provider, model)
     # Reasoning models accept only their default temperature.
     reasoning = "reasoning" in entry.get("capabilities", [])

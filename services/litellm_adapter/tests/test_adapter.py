@@ -21,6 +21,65 @@ refresh_prices = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(refresh_prices)
 
 
+@pytest.fixture(autouse=True)
+def _no_local_ollama(monkeypatch):
+    # LiteLLM loads the repo's .env on import, which may configure a local Ollama.
+    monkeypatch.delenv("OLLAMA_BASE_URL", raising=False)
+    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
+    catalog_module.catalog.cache_clear()
+    yield
+    catalog_module.catalog.cache_clear()
+
+
+def _enable_ollama(monkeypatch):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://host.docker.internal:11434")
+    monkeypatch.setenv("OLLAMA_MODEL", "nanovel:9b")
+    catalog_module.catalog.cache_clear()
+
+
+def test_local_ollama_is_a_free_platform_default_when_configured(monkeypatch):
+    _enable_ollama(monkeypatch)
+    monkeypatch.setenv("PLATFORM_MODEL", "ollama/nanovel:9b")
+    request = ChatRequest.model_validate(request_payload())
+    assert request_identity(request) == (
+        "ollama", "nanovel:9b", "ollama_chat/nanovel:9b", "ollama",
+    )
+    assert catalog_module.pricing("ollama", "nanovel:9b") == {
+        "input_pico_usd_per_token": 0,
+        "output_pico_usd_per_token": 0,
+    }
+    model = catalog_module.public_catalog()["providers"][-1]["models"][0]
+    assert model["available"] is True
+
+
+def test_ollama_is_absent_unless_configured_and_never_reachable_by_byok(monkeypatch):
+    assert "ollama" not in {p["id"] for p in catalog_module.catalog()["providers"]}
+    _enable_ollama(monkeypatch)
+    byok = ChatRequest.model_validate(
+        request_payload(byok_provider="ollama", byok_api_key="x", byok_model="nanovel:9b")
+    )
+    with pytest.raises(AdapterError):
+        request_identity(byok)
+
+
+async def test_ollama_call_sets_base_url_context_and_turns_thinking_off(monkeypatch):
+    _enable_ollama(monkeypatch)
+    monkeypatch.setenv("PLATFORM_MODEL", "ollama/nanovel:9b")
+    seen = {}
+
+    async def fake(**params):
+        seen.update(params)
+        return {}
+
+    monkeypatch.setattr("app.provider.litellm.acompletion", fake)
+    from app.provider import completion
+
+    await completion(ChatRequest.model_validate(request_payload()), stream=False)
+    assert seen["api_base"] == "http://host.docker.internal:11434"
+    assert seen["num_ctx"] == 16384
+    assert seen["reasoning_effort"] == "none"
+
+
 def request_payload(**overrides):
     payload = {
         "version": 1,
