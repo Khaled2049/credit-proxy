@@ -12,6 +12,7 @@ LITELLM_PREFIXES = {
     "gemini": "gemini",
     "anthropic": "anthropic",
     "openai": "openai",
+    "ollama": "ollama_chat",
 }
 PLATFORM_KEY_ENV = {
     "gemini": "GEMINI_API_KEY",
@@ -41,7 +42,38 @@ class ModelNotSelectable(ValueError):
 @lru_cache(maxsize=1)
 def catalog() -> dict[str, Any]:
     path = Path(__file__).with_name("catalog.json")
-    return json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if ollama_enabled():
+        data["providers"].append(_ollama_provider())
+    return data
+
+
+def ollama_base_url() -> str:
+    return os.getenv("OLLAMA_BASE_URL", "").strip()
+
+
+def ollama_enabled() -> bool:
+    """A local Ollama model, for development only: on when both env vars are set."""
+    return bool(ollama_base_url() and os.getenv("OLLAMA_MODEL", "").strip())
+
+
+def _ollama_provider() -> dict[str, Any]:
+    model = os.getenv("OLLAMA_MODEL", "").strip()
+    return {
+        "id": "ollama",
+        "label": "Ollama (local)",
+        "description": "A model served by a local Ollama. Development only.",
+        "default_model": model,
+        "models": [
+            {
+                "id": model,
+                "label": model,
+                "tier": "local",
+                "capabilities": ["chat", "streaming", "tools"],
+                "platform": True,
+            }
+        ],
+    }
 
 
 @lru_cache(maxsize=1)
@@ -86,6 +118,9 @@ def litellm_model(provider: str, model: str | None) -> tuple[str, str, str]:
 
 
 def pricing(provider: str, model: str) -> dict[str, int] | None:
+    if provider == "ollama":
+        # Local inference costs the platform nothing.
+        return {"input_pico_usd_per_token": 0, "output_pico_usd_per_token": 0}
     entry = prices().get(f"{provider}/{model}")
     if not entry:
         return None
@@ -104,6 +139,8 @@ def platform_mock() -> bool:
 
 
 def has_platform_key(provider: str) -> bool:
+    if provider == "ollama":
+        return ollama_enabled()
     return bool(os.getenv(PLATFORM_KEY_ENV.get(provider, ""), "").strip())
 
 
