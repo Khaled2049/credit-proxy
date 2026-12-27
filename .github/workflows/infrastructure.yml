@@ -1,0 +1,62 @@
+name: Apply infrastructure
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: credit-proxy-production
+  cancel-in-progress: false
+
+env:
+  PROJECT_ID: story-6f89f
+  REGION: us-central1
+  ARTIFACT_REGISTRY_REPO: credit-proxy
+
+jobs:
+  apply:
+    if: github.ref == 'refs/heads/main'
+    environment: infrastructure
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
+        with:
+          workload_identity_provider: ${{ secrets.INFRA_WIF_PROVIDER }}
+          service_account: ${{ secrets.INFRA_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@e427ad8a34f8676edf47cf7d7925499adf3eb74f
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.14.4
+          terraform_wrapper: false
+      - name: Plan and apply infrastructure
+        working-directory: terraform
+        env:
+          TF_INPUT: "false"
+          TF_VAR_gemini_model: ${{ vars.GEMINI_MODEL || 'gemini-3.5-flash-lite' }}
+          TF_VAR_route_prose_draft_model: ${{ vars.ROUTE_PROSE_DRAFT_MODEL }}
+          TF_VAR_route_prose_rewrite_model: ${{ vars.ROUTE_PROSE_REWRITE_MODEL }}
+          TF_VAR_route_next_line_model: ${{ vars.ROUTE_NEXT_LINE_MODEL }}
+          TF_VAR_route_voice_analysis_model: ${{ vars.ROUTE_VOICE_ANALYSIS_MODEL }}
+        run: |
+          set -euo pipefail
+          image=$(gcloud run services describe credit-proxy-ledger --region="$REGION" --project="$PROJECT_ID" --format='value(spec.template.spec.containers[0].image)')
+          test -n "$image"
+          export TF_VAR_ledger_image="$image"
+          image=$(gcloud run services describe credit-proxy-usage --region="$REGION" --project="$PROJECT_ID" --format='value(spec.template.spec.containers[0].image)')
+          test -n "$image"
+          export TF_VAR_usage_image="$image"
+          image=$(gcloud run services describe credit-proxy-llmproxy --region="$REGION" --project="$PROJECT_ID" --format='value(spec.template.spec.containers[0].image)')
+          test -n "$image"
+          export TF_VAR_llmproxy_image="$image"
+          image=$(gcloud run services describe credit-proxy-gateway --region="$REGION" --project="$PROJECT_ID" --format='value(spec.template.spec.containers[0].image)')
+          test -n "$image"
+          export TF_VAR_gateway_image="$image"
+          terraform init
+          terraform plan -out=tfplan
+          terraform apply tfplan
