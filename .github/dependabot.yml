@@ -22,7 +22,7 @@ updates:
         update-types:
           - minor
           - patch
-  - package-ecosystem: pip
+  - package-ecosystem: uv
     directory: /services/litellm_adapter
     schedule:
       interval: weekly
