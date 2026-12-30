@@ -23,6 +23,9 @@ import (
 // the request context, which would otherwise cancel the commit too.
 const settleTimeout = 10 * time.Second
 
+// providerTimeoutCode is the adapter's code for a provider call it gave up on.
+const providerTimeoutCode = "provider_timeout"
+
 // Who pays for a run. Only billingPlatform touches credits; BYOK, validated
 // local inference, and the explicit test mock are audited but unmetered.
 const (
@@ -196,6 +199,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		billableStarted bool
 		sawUsage        bool
 		sawError        bool
+		timedOut        bool
 		actualCredits   int64
 		provider, model string
 		usage           *contracts.GenerateUsage
@@ -224,6 +228,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 			}
 		case contracts.ChatEventError:
 			sawError = true
+			timedOut = event.Error != nil && event.Error.Code == providerTimeoutCode
 		}
 
 		payload, err := json.Marshal(event)
@@ -258,6 +263,7 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		idempotencyKey:   req.IdempotencyKey,
 		billing:          billing,
 		failed:           failed,
+		outcomeUnknown:   timedOut || httpx.OutcomeUnknown(relayErr),
 		billableStarted:  billableStarted,
 		sawUsage:         sawUsage,
 		actualCredits:    actualCredits,
@@ -303,6 +309,7 @@ func (s *server) bufferedChat(w http.ResponseWriter, r *http.Request, upstream c
 	if err := httpx.PostJSON(r.Context(), s.streamClient, s.llmURL+"/v1/chat", upstream, &resp, headers); err != nil {
 		log.Printf("chat relay failed req=%s user=%s billing=%s buffered: %v", p.reqID, p.userID, p.billing, err)
 		p.failed = true
+		p.outcomeUnknown = httpx.OutcomeUnknown(err)
 		s.settleChat(r, p)
 		writeChatError(w, classifyGenerationStatus(err), relayErrorCode(err), p.reqID)
 		return
@@ -330,6 +337,7 @@ type settleParams struct {
 	idempotencyKey   string
 	billing          string
 	failed           bool
+	outcomeUnknown   bool
 	billableStarted  bool
 	sawUsage         bool
 	actualCredits    int64
@@ -366,12 +374,12 @@ func (p settleParams) ledgerPayload(fields map[string]any) map[string]any {
 // settleChat applies the billing outcome of a finished stream:
 //
 //	usage reported                 -> commit the reported credits
-//	failed before any output       -> release
+//	refused before any output      -> release
 //	anything else                  -> commit the full hold
 //
 // The last case is the conservative unknown-usage policy: a stream that died
-// mid-flight, a client that hung up, or a provider that never sent a usage
-// block all leave the platform unable to know what it was charged, so it
+// mid-flight, a client that hung up, a provider that timed out, or one that
+// never sent a usage block all leave the platform unable to know what it was charged, so it
 // assumes the ceiling it already reserved.
 func (s *server) settleChat(r *http.Request, p settleParams) {
 	if p.billing != billingPlatform {
@@ -397,7 +405,7 @@ func (s *server) settleChat(r *http.Request, p settleParams) {
 	switch {
 	case !p.failed && p.sawUsage:
 		s.commitChat(ctx, p, p.actualCredits, "credits_committed", "reported")
-	case p.failed && !p.billableStarted:
+	case p.failed && !p.billableStarted && !p.outcomeUnknown:
 		if err := s.releaseReservation(ctx, p.userID, p.reservationID, "chat_failed_before_output"); err != nil {
 			log.Printf("chat release failed req=%s res=%s: %v", p.reqID, p.reservationID, err)
 		}

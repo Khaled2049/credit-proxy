@@ -59,7 +59,11 @@ rollback/reference code and is not built by Compose or the deploy workflow.
 2. Estimate token cost (`pkg/tokens`) → check platform daily cap → reserve per-user credits in usage (Redis Lua scripts)
 3. Emit `credits_reserved` ledger event (fire-and-forget)
 4. Call llmproxy via `INTERNAL_SERVICE_TOKEN`-authenticated request → configured provider (Gemini/OpenAI/Anthropic/mock)
-5. On LLM failure: release reservation + emit `credits_released`
+5. On LLM failure: a definite refusal releases the reservation and emits
+   `credits_released`. A timeout, a dropped connection or a caller that hung up
+   commits the full hold and emits `credits_committed_unknown`, because the
+   provider may have done the work (`httpx.OutcomeUnknown`). The adapter gives up
+   at 120 s, the gateway at 150 s and the hold expires at 180 s; keep that order
 6. On success: commit reservation with actual token count (Lua reconciles over/under-spend)
 7. Emit `credits_committed` ledger event
 
@@ -77,7 +81,7 @@ machine rather than one decision:
 3. Reserve **before writing a byte**, so a refusal is an HTTP status rather than
    an error frame after a 200
 4. Relay llmproxy's SSE frames, rewriting `credits` on the `usage` event
-5. Settle: reported usage commits the real cost; a failure before any output
+5. Settle: reported usage commits the real cost; a refusal before any output
    releases; **anything else commits the full hold** — a dropped stream, a
    client hangup or a missing usage block all leave the platform unable to know
    what it was charged (`credits_committed_unknown` in the ledger)

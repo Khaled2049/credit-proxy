@@ -20,9 +20,10 @@ import (
 // unchanged, so tests can focus on the proxy behaviour.
 func newTestServer(usageURL string) *server {
 	return &server{
-		usageURL: usageURL,
-		client:   httpx.NewHTTPClient(5 * time.Second),
-		verifier: authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
+		usageURL:  usageURL,
+		client:    httpx.NewHTTPClient(5 * time.Second),
+		llmClient: httpx.NewHTTPClient(5 * time.Second),
+		verifier:  authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 	}
 }
 
@@ -70,6 +71,7 @@ func TestHandleGenerateBillsTokensAtModelPrice(t *testing.T) {
 		llmURL:          stub.URL,
 		ledgerURL:       stub.URL,
 		client:          httpx.NewHTTPClient(5 * time.Second),
+		llmClient:       httpx.NewHTTPClient(5 * time.Second),
 		verifier:        authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 		maxOutputTokens: 8192,
 		maxPromptChars:  64000,
@@ -232,6 +234,7 @@ func TestHandleGenerateReservesEveryByteOfUnspacedPrompt(t *testing.T) {
 	s := &server{
 		usageURL: stub.URL, llmURL: stub.URL, ledgerURL: stub.URL,
 		client:          httpx.NewHTTPClient(5 * time.Second),
+		llmClient:       httpx.NewHTTPClient(5 * time.Second),
 		verifier:        authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 		maxOutputTokens: 8192,
 		maxPromptChars:  64000,
@@ -276,6 +279,7 @@ func TestHandleGenerateKillSwitchBlocksPlatformOnly(t *testing.T) {
 	s := &server{
 		usageURL: stub.URL, llmURL: stub.URL, ledgerURL: stub.URL,
 		client:          httpx.NewHTTPClient(5 * time.Second),
+		llmClient:       httpx.NewHTTPClient(5 * time.Second),
 		verifier:        authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 		maxOutputTokens: 8192,
 		maxPromptChars:  64000,

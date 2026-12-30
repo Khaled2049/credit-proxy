@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 from pathlib import Path
@@ -8,6 +9,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import catalog as catalog_module
+from app import main as main_module
+from app import provider as provider_module
 from app.catalog import litellm_model
 from app.main import app
 from app.mock import mock_events
@@ -360,3 +363,63 @@ def test_platform_offers_only_gemini_flash_lite():
         if m.get("platform") is True
     ]
     assert offered == ["gemini/gemini-3.5-flash-lite"]
+
+
+@pytest.fixture
+def slow_provider(monkeypatch):
+    """A provider that never answers, recording whether its call was cancelled."""
+    calls = []
+
+    async def acompletion(**_params):
+        calls.append("started")
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            calls.append("cancelled")
+            raise
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-platform-key")
+    monkeypatch.setattr(provider_module.litellm, "acompletion", acompletion)
+    return calls
+
+
+PROVIDER_ROUTES = [
+    ("/v1/generate", {"prompt": "Hello", "max_output_tokens": 64}),
+    ("/v1/chat", request_payload(force_mock=False, stream=False)),
+    ("/v1/chat", request_payload(force_mock=False, stream=True)),
+]
+
+
+@pytest.mark.parametrize(("path", "body"), PROVIDER_ROUTES)
+def test_slow_provider_is_cancelled_and_reported_as_timeout(monkeypatch, slow_provider, path, body):
+    monkeypatch.setattr(provider_module, "PROVIDER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(main_module, "PROVIDER_TIMEOUT_SECONDS", 0.05)
+    response = TestClient(app).post(path, json=body)
+    assert (response.status_code, response.json()["detail"]) == (504, "provider_timeout")
+    assert slow_provider == ["started", "cancelled"]
+
+
+@pytest.mark.parametrize(("path", "body"), PROVIDER_ROUTES)
+async def test_client_hangup_cancels_the_provider_call(slow_provider, path, body):
+    sent_body = False
+
+    async def receive():
+        nonlocal sent_body
+        if not sent_body:
+            sent_body = True
+            return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+        while not slow_provider:
+            await asyncio.sleep(0)
+        return {"type": "http.disconnect"}
+
+    async def send(_message):
+        pass
+
+    scope = {
+        "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+        "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
+        "headers": [(b"content-type", b"application/json")], "client": ("test", 1), "server": ("test", 80),
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=5)
+    assert slow_provider == ["started", "cancelled"]

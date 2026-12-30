@@ -23,11 +23,22 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// generateTimeout bounds the wait for llmproxy. It must stay above the
+// adapter's PROVIDER_TIMEOUT_SECONDS (120), so the adapter gives up first and
+// answers, and below generateHoldTTLSeconds, so the hold can still be settled.
+const (
+	generateTimeout        = 150 * time.Second
+	generateHoldTTLSeconds = 180
+)
+
 type server struct {
-	usageURL        string
-	llmURL          string
-	ledgerURL       string
-	client          *http.Client
+	usageURL  string
+	llmURL    string
+	ledgerURL string
+	client    *http.Client
+	// llmClient carries /v1/generate, which waits on a provider; client is for
+	// the quick internal calls.
+	llmClient       *http.Client
 	verifier        *authn.Verifier
 	maxOutputTokens int64
 	maxPromptChars  int
@@ -71,6 +82,7 @@ func main() {
 		llmURL:          strings.TrimRight(getenv("LLM_PROXY_URL", "http://llmproxy:8082"), "/"),
 		ledgerURL:       strings.TrimRight(getenv("LEDGER_SERVICE_URL", "http://ledger:8083"), "/"),
 		client:          httpx.NewHTTPClient(30 * time.Second),
+		llmClient:       httpx.NewHTTPClient(generateTimeout),
 		verifier:        authn.NewVerifier(authConfig),
 		maxOutputTokens: getenvInt64("MAX_OUTPUT_TOKENS", 8192),
 		maxPromptChars:  int(getenvInt64("MAX_PROMPT_CHARS", 64000)),
@@ -79,7 +91,7 @@ func main() {
 		rateLimiter:     newUserRateLimiter(int(getenvInt64("MAX_REQUESTS_PER_MINUTE_PER_USER", 10))),
 		internalToken:   strings.TrimSpace(os.Getenv("INTERNAL_SERVICE_TOKEN")),
 
-		streamClient: httpx.NewStreamingHTTPClient(30 * time.Second),
+		streamClient: httpx.NewStreamingHTTPClient(generateTimeout),
 		// One assistant run is several /v1/chat calls, so chat gets its own
 		// bucket; sharing /v1/generate's limit of 10/min would trip on a
 		// writer's second question.
@@ -221,7 +233,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 			ReservationID:    reservationID,
 			UserID:           billingUserID,
 			EstimatedCredits: estimatedCredits,
-			TTLSeconds:       180,
+			TTLSeconds:       generateHoldTTLSeconds,
 		}
 		var reserveResp contracts.ReservationResponse
 		if err := httpx.PostJSON(r.Context(), s.client, s.usageURL+"/v1/reservations", reserveReq, &reserveResp, nil); err != nil {
@@ -260,16 +272,18 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		llmHeaders = map[string]string{"X-Internal-Token": s.internalToken}
 	}
 	var genResp contracts.GenerateResponse
-	if err := httpx.PostJSON(r.Context(), s.client, s.llmURL+"/v1/generate", genReq, &genResp, llmHeaders); err != nil {
+	err := httpx.PostJSON(r.Context(), s.llmClient, s.llmURL+"/v1/generate", genReq, &genResp, llmHeaders)
+	// Settle even when the caller has hung up, which cancels r.Context().
+	settleCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), settleTimeout)
+	defer cancel()
+	if err != nil {
 		if !isBYOK {
-			_ = s.releaseReservation(r.Context(), billingUserID, reservationID, "llm_failure")
-			_ = s.emitLedgerEvent(r.Context(), contracts.LedgerEventRequest{
-				IdempotencyKey: req.IdempotencyKey + ":release",
+			s.settleFailedGenerate(settleCtx, err, contracts.LedgerEventRequest{
+				IdempotencyKey: req.IdempotencyKey,
 				UserID:         billingUserID,
 				ReservationID:  reservationID,
-				EventType:      "credits_released",
 				Credits:        estimatedCredits,
-				Payload:        map[string]any{"reason": "llm_failure", "feature": feature},
+				Payload:        map[string]any{"reason": "llm_failure", "feature": feature, "route_alias": req.RouteAlias, "priced_model": pricedModel},
 			})
 		}
 		log.Printf("llm proxy failed req=%s user=%s byok=%t: %v", reqID, billingUserID, isBYOK, err)
@@ -282,8 +296,8 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	var actualCredits int64
 	if !isBYOK {
 		actualCredits = s.creditsFor(genResp.Usage, price)
-		if err := s.commitReservation(r.Context(), billingUserID, reservationID, actualCredits); err != nil {
-			_ = s.emitLedgerEvent(r.Context(), contracts.LedgerEventRequest{
+		if err := s.commitReservation(settleCtx, billingUserID, reservationID, actualCredits); err != nil {
+			_ = s.emitLedgerEvent(settleCtx, contracts.LedgerEventRequest{
 				IdempotencyKey: req.IdempotencyKey + ":commit_failed",
 				UserID:         billingUserID,
 				ReservationID:  reservationID,
@@ -301,7 +315,7 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	if isBYOK {
 		eventType = "byok_generate"
 	}
-	_ = s.emitLedgerEvent(r.Context(), contracts.LedgerEventRequest{
+	_ = s.emitLedgerEvent(settleCtx, contracts.LedgerEventRequest{
 		IdempotencyKey: req.IdempotencyKey + ":commit",
 		UserID:         billingUserID,
 		ReservationID:  reservationID,
@@ -326,6 +340,25 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		"byok":              isBYOK,
 		"response":          genResp,
 	})
+}
+
+// settleFailedGenerate closes the hold of a failed /v1/generate. event carries
+// the bare idempotency key; the suffix and type are set here.
+func (s *server) settleFailedGenerate(ctx context.Context, cause error, event contracts.LedgerEventRequest) {
+	key := event.IdempotencyKey
+	var err error
+	if httpx.OutcomeUnknown(cause) {
+		event.IdempotencyKey, event.EventType = key+":commit", "credits_committed_unknown"
+		err = s.commitReservation(ctx, event.UserID, event.ReservationID, event.Credits)
+	} else {
+		event.IdempotencyKey, event.EventType = key+":release", "credits_released"
+		err = s.releaseReservation(ctx, event.UserID, event.ReservationID, "llm_failure")
+	}
+	if err != nil {
+		log.Printf("settle failed generate res=%s event=%s: %v", event.ReservationID, event.EventType, err)
+		event.IdempotencyKey, event.EventType = key+":settle_failed", "commit_failed"
+	}
+	_ = s.emitLedgerEvent(ctx, event)
 }
 
 // handleUserBalance proxies GET /v1/users/{userId}/balance to the usage service.
