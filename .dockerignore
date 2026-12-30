@@ -4,7 +4,8 @@
 !go.sum
 !cmd/
 !pkg/
-!services/litellm_adapter/requirements.txt
+!services/litellm_adapter/pyproject.toml
+!services/litellm_adapter/uv.lock
 !services/litellm_adapter/app/
 
 **/.env

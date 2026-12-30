@@ -397,7 +397,7 @@ components:
           example: 0.7
         force_mock:
           type: boolean
-          description: Route to the mock provider regardless of configuration.
+          description: Route to the mock provider. Refused with 400 unless ALLOW_FORCE_MOCK is set, which only local stacks may do.
         idempotency_key:
           type: string
           description: Deduplicates ledger events; falls back to the Idempotency-Key header, else auto-generated.

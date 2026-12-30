@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -65,6 +66,22 @@ type UpstreamError struct {
 
 func (e *UpstreamError) Error() string {
 	return fmt.Sprintf("upstream status %d: %s", e.StatusCode, e.Body)
+}
+
+// OutcomeUnknown reports whether a failed call may still have done its work:
+// the request was sent, but no definite answer came back. A response with an
+// error status is an answer, except 504, where someone gave up waiting. A
+// failed dial never sent the request.
+func OutcomeUnknown(err error) bool {
+	if err == nil {
+		return false
+	}
+	var upErr *UpstreamError
+	if errors.As(err, &upErr) {
+		return upErr.StatusCode == http.StatusGatewayTimeout
+	}
+	var opErr *net.OpError
+	return !(errors.As(err, &opErr) && opErr.Op == "dial")
 }
 
 func PostJSON[TReq any, TResp any](ctx context.Context, client *http.Client, url string, reqBody TReq, out *TResp, headers map[string]string) error {

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -20,6 +21,11 @@ from .catalog import (
 from .contracts import ChatMessage, ChatRequest, ToolChoice, ToolSchema, Usage
 
 logger = logging.getLogger(__name__)
+
+# How long one provider call may take: a whole buffered answer, or the wait for
+# a stream's first frame and between frames. The gateway waits 150 seconds
+# (generateTimeout), so the adapter always gives up first and says so.
+PROVIDER_TIMEOUT_SECONDS = 120.0
 
 # Provider responses can contain prompts or manuscript text. Keep LiteLLM quiet
 # and ensure callers receive only the adapter's normalized errors.
@@ -42,7 +48,7 @@ def classify_error(error: Exception) -> AdapterError:
         return AdapterError(401, "provider_auth", False)
     if isinstance(error, litellm.RateLimitError):
         return AdapterError(429, "rate_limited", True)
-    if isinstance(error, litellm.Timeout):
+    if isinstance(error, (litellm.Timeout, TimeoutError)):
         return AdapterError(504, "provider_timeout", True)
     if isinstance(error, litellm.NotFoundError):
         return AdapterError(404, "provider_not_found", False)
@@ -210,7 +216,7 @@ async def completion(request: ChatRequest, *, stream: bool) -> Any:
         "messages": [_message(message) for message in request.messages],
         limit_param: request.max_output_tokens,
         "stream": stream,
-        "timeout": 300,
+        "timeout": PROVIDER_TIMEOUT_SECONDS,
         "num_retries": 0,
         "drop_params": True,
     }
@@ -231,7 +237,8 @@ async def completion(request: ChatRequest, *, stream: bool) -> Any:
     if stream:
         params["stream_options"] = {"include_usage": True}
     try:
-        return await litellm.acompletion(**params)
+        async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
+            return await litellm.acompletion(**params)
     except Exception as error:
         raise classify_error(error) from None
 

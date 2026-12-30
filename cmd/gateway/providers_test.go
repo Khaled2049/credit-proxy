@@ -28,6 +28,7 @@ func TestHandleProvidersProxiesCuratedCatalog(t *testing.T) {
 	s := &server{
 		llmURL:        upstream.URL,
 		client:        httpx.NewHTTPClient(5 * time.Second),
+		llmClient:     httpx.NewHTTPClient(5 * time.Second),
 		internalToken: "internal",
 	}
 	rr := httptest.NewRecorder()
@@ -68,6 +69,7 @@ func TestHandleProviderValidationForwardsBYOKWithoutReturningKey(t *testing.T) {
 		llmURL:      upstream.URL,
 		ledgerURL:   upstream.URL,
 		client:      httpx.NewHTTPClient(5 * time.Second),
+		llmClient:   httpx.NewHTTPClient(5 * time.Second),
 		verifier:    authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 		rateLimiter: newUserRateLimiter(10),
 	}

@@ -30,9 +30,11 @@ services:
     build:
       context: .
       dockerfile: services/litellm_adapter/Dockerfile
+      target: dev
     environment:
       PORT: "8082"
       LLM_PROVIDER: "${LLM_PROVIDER:-mock}"
+      ALLOW_FORCE_MOCK: "${ALLOW_FORCE_MOCK:-true}"
       PLATFORM_MODEL: "${PLATFORM_MODEL:-}"
       ROUTE_PROSE_DRAFT_MODEL: "${ROUTE_PROSE_DRAFT_MODEL:-}"
       ROUTE_PROSE_REWRITE_MODEL: "${ROUTE_PROSE_REWRITE_MODEL:-}"
@@ -72,6 +74,7 @@ services:
     environment:
       GATEWAY_ADDR: ":8080"
       AUTH_MODE: "${AUTH_MODE:-dev}"
+      ALLOW_FORCE_MOCK: "${ALLOW_FORCE_MOCK:-true}"
       USAGE_SERVICE_URL: "http://usage:8081"
       LLM_PROXY_URL: "http://llmproxy:8082"
       LEDGER_SERVICE_URL: "http://ledger:8083"

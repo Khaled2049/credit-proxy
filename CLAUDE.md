@@ -59,7 +59,11 @@ rollback/reference code and is not built by Compose or the deploy workflow.
 2. Estimate token cost (`pkg/tokens`) → check platform daily cap → reserve per-user credits in usage (Redis Lua scripts)
 3. Emit `credits_reserved` ledger event (fire-and-forget)
 4. Call llmproxy via `INTERNAL_SERVICE_TOKEN`-authenticated request → configured provider (Gemini/OpenAI/Anthropic/mock)
-5. On LLM failure: release reservation + emit `credits_released`
+5. On LLM failure: a definite refusal releases the reservation and emits
+   `credits_released`. A timeout, a dropped connection or a caller that hung up
+   commits the full hold and emits `credits_committed_unknown`, because the
+   provider may have done the work (`httpx.OutcomeUnknown`). The adapter gives up
+   at 120 s, the gateway at 150 s and the hold expires at 180 s; keep that order
 6. On success: commit reservation with actual token count (Lua reconciles over/under-spend)
 7. Emit `credits_committed` ledger event
 
@@ -73,11 +77,12 @@ machine rather than one decision:
    (`MAX_CHAT_REQUESTS_PER_MINUTE_PER_USER` — separate from generate's, because
    one assistant run is several chat calls)
 2. Refuse platform-funded work when `PLATFORM_INFERENCE_ENABLED=false`; BYOK and
-   `force_mock` still pass
+   `force_mock` still pass (`force_mock` is refused with 400 unless
+   `ALLOW_FORCE_MOCK=true`)
 3. Reserve **before writing a byte**, so a refusal is an HTTP status rather than
    an error frame after a 200
 4. Relay llmproxy's SSE frames, rewriting `credits` on the `usage` event
-5. Settle: reported usage commits the real cost; a failure before any output
+5. Settle: reported usage commits the real cost; a refusal before any output
    releases; **anything else commits the full hold** — a dropped stream, a
    client hangup or a missing usage block all leave the platform unable to know
    what it was charged (`credits_committed_unknown` in the ledger)
@@ -207,6 +212,7 @@ picodollars), so a pricier model costs more credits.
 | `PLATFORM_INFERENCE_ENABLED` | `true` | Kill switch. `false` refuses platform-funded inference at the gateway; BYOK and `force_mock` keep working. |
 | `MAX_CHAT_REQUESTS_PER_MINUTE_PER_USER` | `60` | Per-user rate bucket for `/v1/chat`, separate from generate's. |
 | `LOCAL_UNMETERED` | `false` | Must remain false with the hosted LiteLLM adapter; startup fails closed if enabled. |
+| `ALLOW_FORCE_MOCK` | `false` (`true` in Compose) | Accept `force_mock`. Unmetered, so the gateway and adapter refuse to start with it on Cloud Run |
 | `GEMINI_API_KEY` | `""` | Required when `LLM_PROVIDER=gemini` |
 | `GEMINI_MODEL` | `gemini-2.0-flash` | |
 | `OPENAI_API_KEY` | `""` | Required when `LLM_PROVIDER=openai` |

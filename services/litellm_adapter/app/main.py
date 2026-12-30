@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
-from typing import Any
+from collections.abc import AsyncIterator, Coroutine
+from typing import Any, TypeVar
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from .catalog import litellm_model, public_catalog
 from .contracts import ChatRequest, GenerateRequest, ValidateRequest
 from .mock import mock_events
 from .provider import (
+    PROVIDER_TIMEOUT_SECONDS,
     AdapterError,
     _as_dict,
     _usage,
@@ -31,10 +33,51 @@ if os.getenv("LOCAL_UNMETERED", "false").lower() == "true":
     )
 
 
+def _allow_force_mock() -> bool:
+    return os.getenv("ALLOW_FORCE_MOCK", "false").strip().lower() == "true"
+
+
+# Cloud Run always sets K_SERVICE.
+if _allow_force_mock() and os.getenv("K_SERVICE"):
+    raise RuntimeError("ALLOW_FORCE_MOCK must not be set on Cloud Run")
+
+
+def _use_mock(force_mock: bool) -> bool:
+    if force_mock and not _allow_force_mock():
+        raise HTTPException(status_code=400, detail="force_mock_disabled")
+    return force_mock or os.getenv("LLM_PROVIDER", "").lower() == "mock"
+
+
 def require_internal_token(x_internal_token: str | None = Header(default=None)) -> None:
     expected = os.getenv("INTERNAL_SERVICE_TOKEN", "")
     if expected and x_internal_token != expected:
         raise HTTPException(status_code=401, detail="unauthorized")
+
+
+T = TypeVar("T")
+
+
+async def _while_connected(http_request: Request, work: Coroutine[Any, Any, T]) -> T:
+    """Run work, but cancel it when the caller hangs up.
+
+    FastAPI does not cancel a handler whose client has left, so an abandoned
+    provider call would otherwise run, and be paid for, to the end."""
+
+    async def disconnected() -> None:
+        while (await http_request.receive())["type"] != "http.disconnect":
+            pass
+
+    task = asyncio.ensure_future(work)
+    watcher = asyncio.ensure_future(disconnected())
+    try:
+        await asyncio.wait({task, watcher}, return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+        raise HTTPException(status_code=499, detail="client_disconnected")
+    finally:
+        watcher.cancel()
+        task.cancel()
+        await asyncio.gather(task, watcher, return_exceptions=True)
 
 
 def _mock_generate(request: GenerateRequest) -> dict[str, Any]:
@@ -53,10 +96,11 @@ async def _event_source(events: AsyncIterator[dict[str, Any]]) -> AsyncIterator[
 
 async def _prepared_events(request: ChatRequest) -> AsyncIterator[dict[str, Any]]:
     """Open the provider stream and read its first frame before returning 200."""
-    response = await completion(request, stream=True)
-    iterator = response.__aiter__()
     try:
-        first = await anext(iterator)
+        async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
+            response = await completion(request, stream=True)
+            iterator = response.__aiter__()
+            first = await anext(iterator)
     except StopAsyncIteration:
         first = None
     except Exception as error:
@@ -69,6 +113,14 @@ async def _prepared_events(request: ChatRequest) -> AsyncIterator[dict[str, Any]
             yield chunk
 
     return stream_events(request, chunks())
+
+
+async def _collected_events(request: ChatRequest) -> list[dict[str, Any]]:
+    try:
+        async with asyncio.timeout(PROVIDER_TIMEOUT_SECONDS):
+            return [event async for event in stream_events(request)]
+    except TimeoutError as error:
+        raise classify_error(error) from None
 
 
 @app.get("/health")
@@ -103,8 +155,8 @@ async def validate_provider(request: ValidateRequest) -> dict[str, Any]:
 
 
 @app.post("/v1/generate", dependencies=[Depends(require_internal_token)])
-async def generate(request: GenerateRequest) -> dict[str, Any]:
-    if request.force_mock or os.getenv("LLM_PROVIDER", "").lower() == "mock":
+async def generate(request: GenerateRequest, http_request: Request) -> dict[str, Any]:
+    if _use_mock(request.force_mock):
         return _mock_generate(request)
     chat = ChatRequest(
         version=1,
@@ -120,7 +172,7 @@ async def generate(request: GenerateRequest) -> dict[str, Any]:
     )
     try:
         _, selected, _, _ = request_identity(chat)
-        response = await completion(chat, stream=False)
+        response = await _while_connected(http_request, completion(chat, stream=False))
         data = _as_dict(response)
         choices = data.get("choices") or []
         message = _as_dict(_as_dict(choices[0]).get("message")) if choices else {}
@@ -139,11 +191,15 @@ async def generate(request: GenerateRequest) -> dict[str, Any]:
 
 
 @app.post("/v1/chat", dependencies=[Depends(require_internal_token)])
-async def chat(request: ChatRequest):
-    mock = request.force_mock or os.getenv("LLM_PROVIDER", "").lower() == "mock"
+async def chat(request: ChatRequest, http_request: Request):
+    mock = _use_mock(request.force_mock)
     if request.stream:
         try:
-            prepared = mock_events(request) if mock else await _prepared_events(request)
+            prepared = (
+                mock_events(request)
+                if mock
+                else await _while_connected(http_request, _prepared_events(request))
+            )
         except AdapterError as error:
             raise HTTPException(status_code=error.status_code, detail=error.code) from None
         stream = _event_source(prepared)
@@ -152,7 +208,10 @@ async def chat(request: ChatRequest):
     if mock:
         events = [event async for event in mock_events(request)]
     else:
-        events = [event async for event in stream_events(request)]
+        try:
+            events = await _while_connected(http_request, _collected_events(request))
+        except AdapterError as error:
+            raise HTTPException(status_code=error.status_code, detail=error.code) from None
     failed = next((event for event in events if event["type"] == "error"), None)
     if failed:
         code = failed.get("error", {}).get("code", "provider_error")

@@ -1,4 +1,4 @@
-FROM golang:1.26.8-alpine AS builder
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS builder
 WORKDIR /app
 
 COPY go.mod go.sum ./
@@ -14,7 +14,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
               -X github.com/kh1011/creditproxy/pkg/version.Commit=${GIT_COMMIT}" \
     -o /out/service ./cmd/${SERVICE}
 
-FROM alpine:3.20
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 RUN adduser -D -u 10001 appuser
 USER appuser
 WORKDIR /app

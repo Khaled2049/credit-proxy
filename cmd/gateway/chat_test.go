@@ -145,6 +145,7 @@ func newChatServer(url string) *server {
 		llmURL:                   url,
 		ledgerURL:                url,
 		client:                   httpx.NewHTTPClient(5 * time.Second),
+		llmClient:                httpx.NewHTTPClient(5 * time.Second),
 		streamClient:             httpx.NewStreamingHTTPClient(5 * time.Second),
 		verifier:                 authn.NewVerifier(authn.Config{Mode: authn.ModeDev}),
 		maxOutputTokens:          8192,
@@ -367,6 +368,7 @@ func TestChatKillSwitchBlocksPlatformOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	mockReq.ForceMock = true
+	s.allowForceMock = true
 	body, _ = json.Marshal(mockReq)
 	rr = httptest.NewRecorder()
 	s.handleChat(rr, httptest.NewRequest(http.MethodPost, "/v1/chat", strings.NewReader(string(body))))
