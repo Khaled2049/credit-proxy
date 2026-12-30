@@ -64,6 +64,10 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 		writeChatError(w, authErr.StatusCode, "unauthorized", "")
 		return
 	}
+	if req.ForceMock && !s.allowForceMock {
+		writeChatError(w, http.StatusBadRequest, "force_mock_disabled", "")
+		return
+	}
 	if req.MaxOutputTokens <= 0 || req.MaxOutputTokens > s.maxOutputTokens {
 		writeChatError(w, http.StatusBadRequest, "invalid_max_output_tokens", "")
 		return

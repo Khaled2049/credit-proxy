@@ -33,6 +33,21 @@ if os.getenv("LOCAL_UNMETERED", "false").lower() == "true":
     )
 
 
+def _allow_force_mock() -> bool:
+    return os.getenv("ALLOW_FORCE_MOCK", "false").strip().lower() == "true"
+
+
+# Cloud Run always sets K_SERVICE.
+if _allow_force_mock() and os.getenv("K_SERVICE"):
+    raise RuntimeError("ALLOW_FORCE_MOCK must not be set on Cloud Run")
+
+
+def _use_mock(force_mock: bool) -> bool:
+    if force_mock and not _allow_force_mock():
+        raise HTTPException(status_code=400, detail="force_mock_disabled")
+    return force_mock or os.getenv("LLM_PROVIDER", "").lower() == "mock"
+
+
 def require_internal_token(x_internal_token: str | None = Header(default=None)) -> None:
     expected = os.getenv("INTERNAL_SERVICE_TOKEN", "")
     if expected and x_internal_token != expected:
@@ -141,7 +156,7 @@ async def validate_provider(request: ValidateRequest) -> dict[str, Any]:
 
 @app.post("/v1/generate", dependencies=[Depends(require_internal_token)])
 async def generate(request: GenerateRequest, http_request: Request) -> dict[str, Any]:
-    if request.force_mock or os.getenv("LLM_PROVIDER", "").lower() == "mock":
+    if _use_mock(request.force_mock):
         return _mock_generate(request)
     chat = ChatRequest(
         version=1,
@@ -177,7 +192,7 @@ async def generate(request: GenerateRequest, http_request: Request) -> dict[str,
 
 @app.post("/v1/chat", dependencies=[Depends(require_internal_token)])
 async def chat(request: ChatRequest, http_request: Request):
-    mock = request.force_mock or os.getenv("LLM_PROVIDER", "").lower() == "mock"
+    mock = _use_mock(request.force_mock)
     if request.stream:
         try:
             prepared = (

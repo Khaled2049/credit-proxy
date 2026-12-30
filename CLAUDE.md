@@ -77,7 +77,8 @@ machine rather than one decision:
    (`MAX_CHAT_REQUESTS_PER_MINUTE_PER_USER` — separate from generate's, because
    one assistant run is several chat calls)
 2. Refuse platform-funded work when `PLATFORM_INFERENCE_ENABLED=false`; BYOK and
-   `force_mock` still pass
+   `force_mock` still pass (`force_mock` is refused with 400 unless
+   `ALLOW_FORCE_MOCK=true`)
 3. Reserve **before writing a byte**, so a refusal is an HTTP status rather than
    an error frame after a 200
 4. Relay llmproxy's SSE frames, rewriting `credits` on the `usage` event
@@ -211,6 +212,7 @@ picodollars), so a pricier model costs more credits.
 | `PLATFORM_INFERENCE_ENABLED` | `true` | Kill switch. `false` refuses platform-funded inference at the gateway; BYOK and `force_mock` keep working. |
 | `MAX_CHAT_REQUESTS_PER_MINUTE_PER_USER` | `60` | Per-user rate bucket for `/v1/chat`, separate from generate's. |
 | `LOCAL_UNMETERED` | `false` | Must remain false with the hosted LiteLLM adapter; startup fails closed if enabled. |
+| `ALLOW_FORCE_MOCK` | `false` (`true` in Compose) | Accept `force_mock`. Unmetered, so the gateway and adapter refuse to start with it on Cloud Run |
 | `GEMINI_API_KEY` | `""` | Required when `LLM_PROVIDER=gemini` |
 | `GEMINI_MODEL` | `gemini-2.0-flash` | |
 | `OPENAI_API_KEY` | `""` | Required when `LLM_PROVIDER=openai` |

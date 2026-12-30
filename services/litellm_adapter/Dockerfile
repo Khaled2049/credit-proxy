@@ -19,8 +19,14 @@ RUN useradd --create-home --uid 10001 appuser
 WORKDIR /app
 COPY --from=builder /app/.venv ./.venv
 COPY services/litellm_adapter/app ./app
-COPY pkg/contracts/testdata/chat ./fixtures
 
 USER appuser
 EXPOSE 8080
 CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT}"]
+
+# Local stacks only: the scripted answers the mock provider replays.
+FROM runtime AS dev
+COPY pkg/contracts/testdata/chat ./fixtures
+
+# Last, so a plain docker build makes the production image, without fixtures.
+FROM runtime

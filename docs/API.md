@@ -112,7 +112,7 @@ The only service that talks to actual LLM APIs. It is implemented in Python unde
 is chosen at startup (`LLM_PROVIDER`: `gemini`, `openai`, `anthropic`, `mock`) and
 can be overridden per request:
 
-- `force_mock: true` → mock provider
+- `force_mock: true` → mock provider, only when `ALLOW_FORCE_MOCK=true` (Compose sets it); otherwise 400
 - `byok_provider` + `byok_api_key` → request-scoped provider credentials (`gemini`, `openai`, `anthropic`/legacy `claude`)
 
 `route_alias` is an optional task route on both generate and chat requests. The

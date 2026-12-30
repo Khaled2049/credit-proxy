@@ -53,6 +53,7 @@ type server struct {
 	chatRateLimiter          *userRateLimiter
 	platformInferenceEnabled bool
 	localUnmetered           bool
+	allowForceMock           bool
 }
 
 func main() {
@@ -71,6 +72,10 @@ func main() {
 		log.Fatal(err)
 	}
 	picoPerCredit, err := creditPicoFromEnv()
+	if err != nil {
+		log.Fatal(err)
+	}
+	allowForceMock, err := allowForceMockFromEnv()
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -98,6 +103,7 @@ func main() {
 		chatRateLimiter:          newUserRateLimiter(int(getenvInt64("MAX_CHAT_REQUESTS_PER_MINUTE_PER_USER", 60))),
 		platformInferenceEnabled: getenvBool("PLATFORM_INFERENCE_ENABLED", true),
 		localUnmetered:           getenvBool("LOCAL_UNMETERED", false),
+		allowForceMock:           allowForceMock,
 	}
 
 	s.pricing = &catalogCache{
@@ -171,6 +177,10 @@ func (s *server) handleGenerate(w http.ResponseWriter, r *http.Request) {
 	billingUserID, authErr := s.verifier.ResolveBillingUser(r.Context(), r, req.UserID)
 	if authErr != nil {
 		http.Error(w, authErr.Message, authErr.StatusCode)
+		return
+	}
+	if req.ForceMock && !s.allowForceMock {
+		http.Error(w, "force_mock is not enabled", http.StatusBadRequest)
 		return
 	}
 	if req.MaxOutputTokens <= 0 {
@@ -438,6 +448,17 @@ func getenvBool(key string, fallback bool) bool {
 		return fallback
 	}
 	return strings.EqualFold(raw, "true")
+}
+
+// allowForceMockFromEnv reads ALLOW_FORCE_MOCK. A mock run is unmetered and
+// ignores the kill switch, so the setting is for local stacks and tests only
+// and is refused on Cloud Run, which always sets K_SERVICE.
+func allowForceMockFromEnv() (bool, error) {
+	allowed := getenvBool("ALLOW_FORCE_MOCK", false)
+	if allowed && os.Getenv("K_SERVICE") != "" {
+		return false, errors.New("ALLOW_FORCE_MOCK must not be set on Cloud Run")
+	}
+	return allowed, nil
 }
 
 // creditPicoFromEnv reads CREDIT_MICRO_USD, one credit's value in

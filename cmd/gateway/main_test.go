@@ -304,6 +304,7 @@ func TestHandleGenerateKillSwitchBlocksPlatformOnly(t *testing.T) {
 	if code := generate(`{"user_id":"user123","prompt":"hello","byok_provider":"gemini","byok_api_key":"user-key"}`); code != http.StatusOK {
 		t.Fatalf("byok request: status = %d, want 200", code)
 	}
+	s.allowForceMock = true
 	if code := generate(`{"user_id":"user123","prompt":"hello","force_mock":true}`); code != http.StatusOK {
 		t.Fatalf("forced mock request: status = %d, want 200", code)
 	}

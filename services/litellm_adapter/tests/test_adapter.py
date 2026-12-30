@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,6 +25,11 @@ _SCRIPT = Path(__file__).resolve().parents[1] / "scripts/refresh_prices.py"
 _spec = importlib.util.spec_from_file_location("refresh_prices", _SCRIPT)
 refresh_prices = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(refresh_prices)
+
+
+@pytest.fixture(autouse=True)
+def allow_force_mock(monkeypatch):
+    monkeypatch.setenv("ALLOW_FORCE_MOCK", "true")
 
 
 def request_payload(**overrides):
@@ -423,3 +431,23 @@ async def test_client_hangup_cancels_the_provider_call(slow_provider, path, body
     }
     await asyncio.wait_for(app(scope, receive, send), timeout=5)
     assert slow_provider == ["started", "cancelled"]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [("/v1/generate", {"prompt": "Hello", "force_mock": True}), ("/v1/chat", request_payload())],
+)
+def test_force_mock_is_refused_unless_enabled(monkeypatch, path, body):
+    monkeypatch.delenv("ALLOW_FORCE_MOCK")
+    response = TestClient(app).post(path, json=body)
+    assert (response.status_code, response.json()["detail"]) == (400, "force_mock_disabled")
+
+
+def test_allow_force_mock_stops_startup_on_cloud_run():
+    env = {**os.environ, "ALLOW_FORCE_MOCK": "true", "K_SERVICE": "credit-proxy-llmproxy"}
+    result = subprocess.run(
+        [sys.executable, "-c", "import app.main"], env=env, capture_output=True, text=True,
+        cwd=Path(__file__).resolve().parents[1],
+    )
+    assert result.returncode != 0
+    assert "ALLOW_FORCE_MOCK must not be set on Cloud Run" in result.stderr
